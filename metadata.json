@@ -1,0 +1,6 @@
+{
+  "name": "Assistant 89",
+  "description": "WhatsApp AI auto-reply assistant powered by user-configured Gemini API and Render server.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
