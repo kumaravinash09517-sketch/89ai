@@ -63,17 +63,25 @@ jobs:
           if-no-files-found: error
 
       - name: Build Signed Release APK (if keystore secret configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        id: release_build
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "${KEYSTORE_PATH}"
-          ./gradlew :app:assembleRelease --no-daemon
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_PATH}"
+            ./gradlew :app:assembleRelease --no-daemon
+            rm -f "${KEYSTORE_PATH}"
+            echo "built_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release keystore secrets not configured; skipping release APK build."
+            echo "built_release=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Release APK artifact
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        if: steps.release_build.outputs.built_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Assistant89-release-apk
