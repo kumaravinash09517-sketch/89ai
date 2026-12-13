@@ -1,0 +1,460 @@
+package com.example.ui.components
+
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.ActivityLogEntry
+import com.example.data.LogLevel
+import com.example.data.PlannedStep
+import com.example.data.ServiceRuntimeStatus
+import com.example.data.StepStatus
+import com.example.ui.theme.SponticCyan
+import com.example.ui.theme.SponticIndigo
+import com.example.ui.theme.StatusAmber
+import com.example.ui.theme.StatusAmberBg
+import com.example.ui.theme.StatusCoral
+import com.example.ui.theme.StatusCoralBg
+import com.example.ui.theme.StatusEmerald
+import com.example.ui.theme.StatusEmeraldBg
+
+@Composable
+fun PermissionsSetupSection(
+    status: ServiceRuntimeStatus,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Permissions & System Setup",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Enable these Android permissions so Assistant 89 can display its floating overlay, hear full voice commands, and execute UI steps hands-free.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.Layers,
+                    title = stringResource(R.string.btn_open_overlay_settings),
+                    description = "Required to float the Assistant 89 bubble & panel over YouTube, WhatsApp, and other apps.",
+                    isGranted = status.overlayPermissionGranted,
+                    actionLabel = if (status.overlayPermissionGranted) "Granted" else "Open Settings",
+                    testTag = "btn_setup_overlay",
+                    onClick = onOpenOverlaySettings
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.AccessibilityNew,
+                    title = stringResource(R.string.btn_open_accessibility),
+                    description = "Required to search, open channels, tap Subscribe, Like, post comments, and send WhatsApp replies.",
+                    isGranted = status.accessibilityConnected,
+                    actionLabel = if (status.accessibilityConnected) "Active" else "Open Settings",
+                    testTag = "btn_setup_accessibility",
+                    onClick = onOpenAccessibilitySettings
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.NotificationsActive,
+                    title = stringResource(R.string.btn_open_notification),
+                    description = "Required to read incoming WhatsApp & WhatsApp Business messages for auto-reply loops.",
+                    isGranted = status.notificationListenerConnected,
+                    actionLabel = if (status.notificationListenerConnected) "Active" else "Open Settings",
+                    testTag = "btn_setup_notification_listener",
+                    onClick = onOpenNotificationSettings
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.Mic,
+                    title = stringResource(R.string.btn_grant_microphone),
+                    description = "Required for voice-to-text commands from the app and floating overlay.",
+                    isGranted = status.microphonePermissionGranted,
+                    actionLabel = if (status.microphonePermissionGranted) "Granted" else "Grant Mic",
+                    testTag = "btn_setup_mic",
+                    onClick = onRequestMicPermission
+                )
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    PermissionSetupTile(
+                        icon = Icons.Filled.Notifications,
+                        title = stringResource(R.string.btn_grant_notifications),
+                        description = "Keeps the foreground Floating Overlay service notification visible reliably.",
+                        isGranted = status.notificationPostPermissionGranted,
+                        actionLabel = if (status.notificationPostPermissionGranted) "Granted" else "Allow",
+                        testTag = "btn_setup_post_notifications",
+                        onClick = onRequestNotificationPermission
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionSetupTile(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    isGranted: Boolean,
+    actionLabel: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val badgeBg = if (isGranted) StatusEmeraldBg else StatusAmberBg
+    val badgeFg = if (isGranted) StatusEmerald else StatusAmber
+    val statusText = if (isGranted) stringResource(R.string.status_active) else stringResource(R.string.status_inactive)
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(icon, contentDescription = null, tint = badgeFg, modifier = Modifier.size(20.dp))
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
+                    Text(
+                        text = "$statusText • $actionLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeFg,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+fun StepExecutionAndLogSection(
+    overlayStatusText: String,
+    steps: List<PlannedStep>,
+    logs: List<ActivityLogEntry>,
+    onClearLogs: () -> Unit,
+    onResetChats: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. Live Multi-Step Execution Queue
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Step-by-Step Execution Queue",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Overlay Status: $overlayStatusText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD6D4FF),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+
+                if (steps.isEmpty()) {
+                    Text(
+                        text = "No command steps queued yet. Run a voice or text command from Console or the Floating Overlay.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val completedCount = steps.count { it.status == StepStatus.DONE }
+                    LinearProgressIndicator(
+                        progress = { completedCount.toFloat() / steps.size.coerceAtLeast(1) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = SponticCyan,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        steps.forEach { step ->
+                            StepQueueRow(step = step)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Live Activity Log Stream
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Live Activity Stream",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = onResetChats,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_reset_chats"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_clear_history))
+                        }
+                        TextButton(
+                            onClick = onClearLogs,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_clear_logs")
+                        ) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_clear_logs))
+                        }
+                    }
+                }
+
+                if (logs.isEmpty()) {
+                    Text(
+                        text = "Activity events, model fallbacks, and WhatsApp replies appear here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        logs.take(35).forEach { entry ->
+                            ActivityLogRow(entry = entry)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepQueueRow(step: PlannedStep) {
+    val (accent, bg, icon, statusLabel) = when (step.status) {
+        StepStatus.PENDING -> Quad(StatusAmber, StatusAmberBg, Icons.Filled.HourglassEmpty, "Pending")
+        StepStatus.RUNNING -> Quad(SponticCyan, Color(0xFF0A3333), Icons.Filled.PlayCircle, "Running")
+        StepStatus.DONE -> Quad(StatusEmerald, StatusEmeraldBg, Icons.Filled.CheckCircle, "Done")
+        StepStatus.FAILED -> Quad(StatusCoral, StatusCoralBg, Icons.Filled.Error, "Failed")
+        StepStatus.SKIPPED -> Quad(SponticIndigo, Color(0xFF242352), Icons.Filled.SkipNext, "Skipped")
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "${step.index}. ${step.label}",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (step.detail.isNotBlank()) {
+                Text(
+                    text = step.detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Surface(shape = RoundedCornerShape(8.dp), color = bg) {
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityLogRow(entry: ActivityLogEntry) {
+    val accent = when (entry.level) {
+        LogLevel.INFO -> SponticCyan
+        LogLevel.SUCCESS -> StatusEmerald
+        LogLevel.WARNING -> StatusAmber
+        LogLevel.ERROR -> StatusCoral
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f))
+            .border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 5.dp)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = accent
+                )
+                Text(
+                    text = entry.timestamp,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = entry.detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

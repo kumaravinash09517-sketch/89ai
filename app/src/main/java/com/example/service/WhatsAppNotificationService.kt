@@ -9,7 +9,7 @@ import com.example.config.Constants
 import com.example.data.AssistantRuntimeHub
 import com.example.data.LogLevel
 import com.example.data.SecureConfigRepository
-import com.example.network.RenderApiClient
+import com.example.network.GeminiDirectClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 class WhatsAppNotificationService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val renderApiClient = RenderApiClient()
+    private val geminiClient = GeminiDirectClient()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -27,7 +27,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         AssistantRuntimeHub.addLog(
             LogLevel.INFO,
             "Notification Listener Connected",
-            "Monitoring WhatsApp & WhatsApp Business incoming chats."
+            "Monitoring WhatsApp & WhatsApp Business incoming messages."
         )
     }
 
@@ -37,7 +37,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         AssistantRuntimeHub.addLog(
             LogLevel.WARNING,
             "Notification Listener Disconnected",
-            "Re-enable Notification Access if WhatsApp events stop."
+            "Re-enable Notification Access in Setup if WhatsApp events stop."
         )
     }
 
@@ -53,7 +53,6 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
         val notification = sbn.notification ?: return
         val flags = notification.flags
-        // Ignore ongoing call/recording/backup notifications and multi-chat summary headers
         if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
@@ -61,11 +60,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val config = configRepo.currentConfig
         if (!config.autoReplyEnabled) return
 
-        if (!config.isReadyForAutoReply) {
+        if (!config.isReadyForGemini) {
             AssistantRuntimeHub.addLog(
                 LogLevel.WARNING,
-                "Configuration Incomplete",
-                "Add Gemini API Key and Render Server URL to reply automatically."
+                "Gemini API Key Missing",
+                "Save your Gemini API Key in Assistant 89 to enable WhatsApp AI replies."
             )
             return
         }
@@ -73,50 +72,59 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val extracted = extractIncomingMessage(notification) ?: return
         val chatTitle = extracted.first
         val incomingText = extracted.second
-        val chatKey = "$packageName::$chatTitle"
 
+        // If user specified a target contact for ongoing chat loop, filter politely
+        val targetFilter = config.whatsappTargetContact.trim()
+        if (targetFilter.isNotBlank() && !chatTitle.contains(targetFilter, ignoreCase = true)) {
+            return
+        }
+
+        val chatKey = "$packageName::$chatTitle"
         if (!AssistantRuntimeHub.shouldProcessIncomingMessage(chatKey, incomingText)) {
             return
         }
 
         AssistantRuntimeHub.addLog(
             LogLevel.INFO,
-            "Incoming from $chatTitle",
+            "WhatsApp from $chatTitle",
             incomingText.take(120)
         )
+        AssistantRuntimeHub.setOverlayStatus("Replying to $chatTitle…")
 
         val historySnapshot = AssistantRuntimeHub.getHistorySnapshot(chatKey)
         val contentIntent = notification.contentIntent
 
         serviceScope.launch {
-            val result = renderApiClient.generateReply(
-                rawServerUrl = config.renderServerUrl,
+            val result = geminiClient.generateWhatsAppReply(
                 apiKey = config.geminiApiKey,
-                model = config.selectedModel,
+                candidateModels = config.orderedCandidateModels(),
                 sender = chatTitle,
-                message = incomingText,
+                incomingMessage = incomingText,
                 history = historySnapshot,
                 systemInstruction = config.customSystemPrompt
             )
 
-            // Re-verify the user didn't tap Stop while waiting for Render/Gemini
             if (!configRepo.currentConfig.autoReplyEnabled) {
                 AssistantRuntimeHub.addLog(
                     LogLevel.WARNING,
                     "Reply Aborted",
-                    "Auto-Reply was stopped before sending to $chatTitle."
+                    "WhatsApp loop was stopped before sending to $chatTitle."
                 )
                 return@launch
             }
 
-            result.onSuccess { generatedReply ->
-                AssistantRuntimeHub.appendConversationTurn(chatKey, incomingText, generatedReply)
-                AssistantRuntimeHub.enqueueReply(packageName, chatTitle, generatedReply)
+            result.onSuccess { geminiRes ->
+                if (geminiRes.modelUsed != config.activeModel) {
+                    configRepo.saveActiveModel(geminiRes.modelUsed)
+                }
+                AssistantRuntimeHub.appendConversationTurn(chatKey, incomingText, geminiRes.text)
+                AssistantRuntimeHub.enqueueReply(packageName, chatTitle, geminiRes.text)
                 AssistantRuntimeHub.addLog(
                     LogLevel.INFO,
-                    "AI Reply Ready (${config.selectedModel})",
-                    generatedReply.take(120)
+                    "AI Reply (${geminiRes.modelUsed})",
+                    geminiRes.text.take(120)
                 )
+                AssistantRuntimeHub.setOverlayStatus("Sending reply to $chatTitle")
 
                 try {
                     contentIntent?.send()
@@ -124,15 +132,16 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     AssistantRuntimeHub.addLog(
                         LogLevel.WARNING,
                         "Chat Launch Warning",
-                        "Could not open chat window automatically: ${e.message ?: "unknown"}"
+                        "Could not open WhatsApp chat automatically: ${e.message ?: "unknown"}"
                     )
                 }
             }.onFailure { err ->
                 AssistantRuntimeHub.addLog(
                     LogLevel.ERROR,
-                    "Render / Gemini Error",
+                    "Gemini Reply Error",
                     err.message ?: "Failed to generate reply"
                 )
+                AssistantRuntimeHub.setOverlayStatus("Gemini error • check key")
             }
         }
     }
@@ -140,13 +149,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
     private fun extractIncomingMessage(notification: Notification): Pair<String, String>? {
         val extras = notification.extras ?: return null
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        if (title.isBlank() || title.equals("WhatsApp", ignoreCase = true) ||
+        if (title.isBlank() ||
+            title.equals("WhatsApp", ignoreCase = true) ||
             title.equals("WhatsApp Business", ignoreCase = true)
         ) {
             return null
         }
 
-        // Prefer MessagingStyle bundle array on API 24+ to capture exact last sender & text
         val messagesArray = getParcelableBundleArray(extras, Notification.EXTRA_MESSAGES)
         if (!messagesArray.isNullOrEmpty()) {
             val lastBundle = messagesArray.lastOrNull()
@@ -158,14 +167,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 null
             } ?: lastBundle?.getCharSequence("sender")?.toString()?.trim()
 
-            // Ignore self-authored notifications if WhatsApp marks sender as "You"
             if (senderPerson != null &&
                 (senderPerson.equals("You", ignoreCase = true) || senderPerson == "आप")
             ) {
                 return null
             }
 
-            if (lastText.isNotBlank() && !isNonReplyableAttachmentPlaceholder(lastText)) {
+            if (lastText.isNotBlank() && !isNonReplyablePlaceholder(lastText)) {
                 val effectiveSender = if (!senderPerson.isNullOrBlank() && senderPerson != title) {
                     "$title ($senderPerson)"
                 } else {
@@ -179,13 +187,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
             ?.takeIf { it.isNotBlank() }
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
 
-        if (fallbackText.isBlank() || isNonReplyableAttachmentPlaceholder(fallbackText)) {
+        if (fallbackText.isBlank() || isNonReplyablePlaceholder(fallbackText)) {
             return null
         }
         return title to fallbackText
     }
 
-    private fun isNonReplyableAttachmentPlaceholder(text: String): Boolean {
+    private fun isNonReplyablePlaceholder(text: String): Boolean {
         val lower = text.lowercase()
         return lower == "checking for new messages" ||
             lower.endsWith("new messages") ||

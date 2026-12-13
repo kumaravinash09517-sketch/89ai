@@ -36,24 +36,25 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `secure config repository persists user values with no hardcoded defaults`() {
+    fun `secure config persists direct gemini key and discovered fallback models`() {
         val repo = SecureConfigRepository.getInstance(context)
 
         val initial = repo.currentConfig
         assertEquals("", initial.geminiApiKey)
-        assertEquals("", initial.renderServerUrl)
-        assertFalse(initial.isReadyForAutoReply)
+        assertFalse(initial.isReadyForGemini)
 
-        val saved = repo.saveUserConfiguration(
-            apiKey = "test-user-key-12345",
-            renderUrl = "https://assistant89-demo.onrender.com/",
-            model = "gemini-3.5",
-            systemPrompt = "Be friendly"
+        repo.saveApiKey("AIzaTestDirectKey999")
+        val updated = repo.saveDiscoveredModels(
+            models = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"),
+            activeModel = "gemini-3.6-flash"
         )
-        assertEquals("test-user-key-12345", saved.geminiApiKey)
-        assertEquals("https://assistant89-demo.onrender.com", saved.renderServerUrl)
-        assertEquals("gemini-3.5", saved.selectedModel)
-        assertTrue(saved.isReadyForAutoReply)
-        assertTrue(Constants.AVAILABLE_MODELS.all { it.startsWith("gemini-3.") })
+
+        assertEquals("AIzaTestDirectKey999", updated.geminiApiKey)
+        assertEquals("gemini-3.6-flash", updated.activeModel)
+        assertTrue(updated.isReadyForGemini)
+        assertTrue(updated.orderedCandidateModels().contains("gemini-3.5-flash-lite"))
+        assertFalse(updated.orderedCandidateModels().contains("gemini-2.5-flash"))
+        assertTrue(updated.orderedCandidateModels().all { Constants.isModernGeminiModel(it) })
+        assertTrue(updated.orderedCandidateModels().containsAll(Constants.FALLBACK_MODEL_PRIORITY))
     }
 }

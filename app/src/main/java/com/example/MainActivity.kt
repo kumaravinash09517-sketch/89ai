@@ -2,8 +2,10 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,9 +14,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,18 +24,34 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -43,13 +61,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.service.ServiceStatusHelper
 import com.example.ui.AssistantViewModel
 import com.example.ui.DashboardUiState
-import com.example.ui.components.ActivityLogCard
-import com.example.ui.components.AutoReplyMasterControls
-import com.example.ui.components.ConfigurationCard
-import com.example.ui.components.ServicePermissionsCard
+import com.example.ui.components.FloatingOverlayControlCard
+import com.example.ui.components.GeminiDirectConfigCard
+import com.example.ui.components.MultiStepCommandCard
+import com.example.ui.components.PermissionsSetupSection
 import com.example.ui.components.SponticBrandHeader
+import com.example.ui.components.StepExecutionAndLogSection
+import com.example.ui.components.WhatsAppLoopCard
 import com.example.ui.theme.Assistant89Theme
 import com.example.voice.VoiceCommandController
+
+private enum class AssistantTab(val labelRes: Int, val icon: ImageVector, val tag: String) {
+    CONSOLE(R.string.nav_console, Icons.Filled.Terminal, "tab_console"),
+    SETUP(R.string.nav_setup, Icons.Filled.Build, "tab_setup"),
+    LOGS(R.string.nav_logs, Icons.AutoMirrored.Filled.ListAlt, "tab_logs")
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -60,24 +86,31 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             Assistant89Theme(darkTheme = true) {
-                Assistant89DashboardRoute(viewModel = viewModel)
+                Assistant89App(viewModel = viewModel)
             }
         }
     }
 }
 
 @Composable
-fun Assistant89DashboardRoute(viewModel: AssistantViewModel) {
+fun Assistant89App(viewModel: AssistantViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var currentTab by rememberSaveable { mutableStateOf(AssistantTab.CONSOLE) }
+
+    // Support system back gesture returning secondary tabs back to Console
+    BackHandler(enabled = currentTab != AssistantTab.CONSOLE) {
+        currentTab = AssistantTab.CONSOLE
+    }
 
     val voiceController = remember(context) {
         VoiceCommandController(
             context = context,
             onListeningChanged = { viewModel.setVoiceListening(it) },
-            onResult = { viewModel.handleVoiceTranscript(it) },
+            onPartialResult = { viewModel.handleVoicePartial(it) },
+            onFinalResult = { viewModel.handleVoiceFinal(it) },
             onError = { viewModel.handleVoiceError(it) }
         )
     }
@@ -85,7 +118,7 @@ fun Assistant89DashboardRoute(viewModel: AssistantViewModel) {
     DisposableEffect(lifecycleOwner, voiceController) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshSystemServiceStates()
+                viewModel.refreshPermissionStates()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -98,190 +131,203 @@ fun Assistant89DashboardRoute(viewModel: AssistantViewModel) {
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.refreshPermissionStates()
         if (granted) {
             voiceController.startListening()
         } else {
-            viewModel.handleVoiceError("Microphone permission denied. Allow mic access in settings.")
+            viewModel.handleVoiceError("Microphone permission denied. Grant it in Setup.")
         }
     }
 
+    val postNotificationsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissionStates()
+    }
+
     LaunchedEffect(uiState.feedbackMessage) {
-        val message = uiState.feedbackMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
+        val msg = uiState.feedbackMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
         viewModel.consumeFeedback()
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-    ) { innerPadding ->
-        Assistant89DashboardContent(
-            uiState = uiState,
-            innerPadding = innerPadding,
-            onToggleAutoReply = { viewModel.toggleAutoReply() },
-            onMicClick = {
-                if (uiState.isListeningVoice) {
-                    voiceController.stopListening()
-                } else {
-                    val hasMic = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) {
-                        voiceController.startListening()
-                    } else {
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    val onRequestMic: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            if (uiState.form.isListeningVoice) {
+                voiceController.stopListening(deliverPartialIfAny = true)
+            } else {
+                voiceController.startListening()
+            }
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val onRequestPostNotifications: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            postNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 760.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                if (!useNavRail) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        AssistantTab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab },
+                                icon = { Icon(tab.icon, contentDescription = null) },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.tag)
+                            )
+                        }
                     }
                 }
-            },
-            onOpenAccessibility = { ServiceStatusHelper.openAccessibilitySettings(context) },
-            onOpenNotificationAccess = { ServiceStatusHelper.openNotificationListenerSettings(context) },
-            onApiKeyChanged = viewModel::onApiKeyChanged,
-            onToggleApiKeyVisibility = viewModel::toggleApiKeyVisibility,
-            onRenderUrlChanged = viewModel::onRenderUrlChanged,
-            onModelSelected = viewModel::onModelSelected,
-            onSystemPromptChanged = viewModel::onSystemPromptChanged,
-            onSaveConfig = viewModel::saveConfiguration,
-            onTestServer = viewModel::testRenderServer,
-            onClearLogs = viewModel::clearLogs,
-            onResetChats = viewModel::clearConversationMemory
-        )
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useNavRail) {
+                    NavigationRail(
+                        modifier = Modifier.fillMaxHeight(),
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        AssistantTab.entries.forEach { tab ->
+                            NavigationRailItem(
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab },
+                                icon = { Icon(tab.icon, contentDescription = null) },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.tag)
+                            )
+                        }
+                    }
+                }
+
+                TabContentContainer(
+                    currentTab = currentTab,
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onMicClick = onRequestMic,
+                    onOpenOverlaySettings = { ServiceStatusHelper.openOverlaySettings(context) },
+                    onOpenAccessibilitySettings = { ServiceStatusHelper.openAccessibilitySettings(context) },
+                    onOpenNotificationSettings = { ServiceStatusHelper.openNotificationListenerSettings(context) },
+                    onRequestPostNotifications = onRequestPostNotifications,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun Assistant89DashboardContent(
+private fun TabContentContainer(
+    currentTab: AssistantTab,
     uiState: DashboardUiState,
-    innerPadding: PaddingValues,
-    onToggleAutoReply: () -> Unit,
+    viewModel: AssistantViewModel,
     onMicClick: () -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onOpenNotificationAccess: () -> Unit,
-    onApiKeyChanged: (String) -> Unit,
-    onToggleApiKeyVisibility: () -> Unit,
-    onRenderUrlChanged: (String) -> Unit,
-    onModelSelected: (String) -> Unit,
-    onSystemPromptChanged: (String) -> Unit,
-    onSaveConfig: () -> Unit,
-    onTestServer: () -> Unit,
-    onClearLogs: () -> Unit,
-    onResetChats: () -> Unit
+    onOpenOverlaySettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestPostNotifications: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(innerPadding),
+        modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        val isExpandedLayout = maxWidth >= 760.dp
+        val isWide = maxWidth >= 760.dp
 
-        if (isExpandedLayout) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 1120.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(
-                    modifier = Modifier.weight(0.46f),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    SponticBrandHeader(
-                        isRunning = uiState.savedConfig.autoReplyEnabled,
-                        selectedModel = uiState.savedConfig.selectedModel,
-                        activeChatsCount = uiState.serviceStatus.activeConversationsCount,
-                        repliesSent = uiState.serviceStatus.totalRepliesSent
+        Column(
+            modifier = Modifier
+                .widthIn(max = if (isWide) 1040.dp else 620.dp)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            SponticBrandHeader(uiState = uiState)
+
+            when (currentTab) {
+                AssistantTab.CONSOLE -> {
+                    FloatingOverlayControlCard(
+                        overlayPermissionGranted = uiState.serviceStatus.overlayPermissionGranted,
+                        overlayRunning = uiState.serviceStatus.overlayRunning,
+                        onToggleOverlay = viewModel::toggleFloatingOverlay
                     )
-                    AutoReplyMasterControls(
-                        isRunning = uiState.savedConfig.autoReplyEnabled,
-                        isListeningVoice = uiState.isListeningVoice,
-                        lastVoiceTranscript = uiState.serviceStatus.lastVoiceCommand,
-                        onToggleAutoReply = onToggleAutoReply,
-                        onMicClick = onMicClick
+                    MultiStepCommandCard(
+                        commandText = uiState.form.commandInput,
+                        partialSpeechText = uiState.form.partialSpeechText,
+                        isListeningVoice = uiState.form.isListeningVoice,
+                        isExecutingSteps = uiState.serviceStatus.isExecutingSteps,
+                        onCommandChanged = viewModel::onCommandInputChanged,
+                        onExecuteClick = { viewModel.executeCommand() },
+                        onStopClick = viewModel::stopAll,
+                        onMicClick = onMicClick,
+                        onSampleSelected = { sample ->
+                            viewModel.onCommandInputChanged(sample)
+                        }
                     )
-                    ServicePermissionsCard(
-                        accessibilityConnected = uiState.serviceStatus.accessibilityConnected,
-                        notificationListenerConnected = uiState.serviceStatus.notificationListenerConnected,
-                        onOpenAccessibility = onOpenAccessibility,
-                        onOpenNotificationAccess = onOpenNotificationAccess
+                    GeminiDirectConfigCard(
+                        apiKeyInput = uiState.form.apiKeyInput,
+                        showApiKey = uiState.form.showApiKey,
+                        isKeySaved = uiState.savedConfig.isReadyForGemini,
+                        activeModel = uiState.savedConfig.activeModel,
+                        discoveredModels = uiState.savedConfig.discoveredModels,
+                        discoveryState = uiState.modelDiscoveryState,
+                        onApiKeyChanged = viewModel::onApiKeyChanged,
+                        onToggleVisibility = viewModel::toggleApiKeyVisibility,
+                        onSaveKeyClick = viewModel::saveApiKeyAndDetectModels,
+                        onDetectModelsClick = { viewModel.detectAvailableModels() },
+                        onSelectModel = viewModel::selectActiveModel
+                    )
+                    WhatsAppLoopCard(
+                        isLoopRunning = uiState.savedConfig.autoReplyEnabled,
+                        targetContact = uiState.form.whatsappTargetInput,
+                        personaPrompt = uiState.form.whatsappPersonaInput,
+                        onTargetContactChanged = viewModel::onWhatsAppTargetChanged,
+                        onPersonaChanged = viewModel::onWhatsAppPersonaChanged,
+                        onToggleLoop = viewModel::toggleWhatsAppLoop
                     )
                 }
 
-                Column(
-                    modifier = Modifier.weight(0.54f),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    ConfigurationCard(
-                        draft = uiState.draft,
-                        isConfigured = uiState.savedConfig.isReadyForAutoReply,
-                        healthState = uiState.serverHealthState,
-                        onApiKeyChanged = onApiKeyChanged,
-                        onToggleApiKeyVisibility = onToggleApiKeyVisibility,
-                        onRenderUrlChanged = onRenderUrlChanged,
-                        onModelSelected = onModelSelected,
-                        onSystemPromptChanged = onSystemPromptChanged,
-                        onSaveClick = onSaveConfig,
-                        onTestServerClick = onTestServer
+                AssistantTab.SETUP -> {
+                    PermissionsSetupSection(
+                        status = uiState.serviceStatus,
+                        onOpenOverlaySettings = onOpenOverlaySettings,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onOpenNotificationSettings = onOpenNotificationSettings,
+                        onRequestMicPermission = onMicClick,
+                        onRequestNotificationPermission = onRequestPostNotifications
                     )
-                    ActivityLogCard(
+                }
+
+                AssistantTab.LOGS -> {
+                    StepExecutionAndLogSection(
+                        overlayStatusText = uiState.serviceStatus.overlayStatusText,
+                        steps = uiState.stepQueue,
                         logs = uiState.logs,
-                        onClearLogs = onClearLogs,
-                        onResetChats = onResetChats
+                        onClearLogs = viewModel::clearLogs,
+                        onResetChats = viewModel::clearConversationHistory
                     )
                 }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                SponticBrandHeader(
-                    isRunning = uiState.savedConfig.autoReplyEnabled,
-                    selectedModel = uiState.savedConfig.selectedModel,
-                    activeChatsCount = uiState.serviceStatus.activeConversationsCount,
-                    repliesSent = uiState.serviceStatus.totalRepliesSent
-                )
-                AutoReplyMasterControls(
-                    isRunning = uiState.savedConfig.autoReplyEnabled,
-                    isListeningVoice = uiState.isListeningVoice,
-                    lastVoiceTranscript = uiState.serviceStatus.lastVoiceCommand,
-                    onToggleAutoReply = onToggleAutoReply,
-                    onMicClick = onMicClick
-                )
-                ServicePermissionsCard(
-                    accessibilityConnected = uiState.serviceStatus.accessibilityConnected,
-                    notificationListenerConnected = uiState.serviceStatus.notificationListenerConnected,
-                    onOpenAccessibility = onOpenAccessibility,
-                    onOpenNotificationAccess = onOpenNotificationAccess
-                )
-                ConfigurationCard(
-                    draft = uiState.draft,
-                    isConfigured = uiState.savedConfig.isReadyForAutoReply,
-                    healthState = uiState.serverHealthState,
-                    onApiKeyChanged = onApiKeyChanged,
-                    onToggleApiKeyVisibility = onToggleApiKeyVisibility,
-                    onRenderUrlChanged = onRenderUrlChanged,
-                    onModelSelected = onModelSelected,
-                    onSystemPromptChanged = onSystemPromptChanged,
-                    onSaveClick = onSaveConfig,
-                    onTestServerClick = onTestServer
-                )
-                ActivityLogCard(
-                    logs = uiState.logs,
-                    onClearLogs = onClearLogs,
-                    onResetChats = onResetChats
-                )
             }
         }
     }

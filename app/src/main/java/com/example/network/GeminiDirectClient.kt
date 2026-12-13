@@ -1,0 +1,320 @@
+package com.example.network
+
+import com.example.config.Constants
+import com.example.data.AssistantRuntimeHub
+import com.example.data.LogLevel
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.Response
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.Body
+import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.POST
+import retrofit2.http.Path
+import retrofit2.http.Query
+import java.util.concurrent.TimeUnit
+
+@JsonClass(generateAdapter = true)
+data class GeminiPart(
+    val text: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiContent(
+    val role: String? = null,
+    val parts: List<GeminiPart> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiGenerationConfig(
+    val temperature: Double = 0.6,
+    val maxOutputTokens: Int = 512,
+    val responseMimeType: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiGenerateRequest(
+    val contents: List<GeminiContent>,
+    val systemInstruction: GeminiContent? = null,
+    val generationConfig: GeminiGenerationConfig? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiCandidate(
+    val content: GeminiContent? = null,
+    val finishReason: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiErrorDetail(
+    val code: Int? = null,
+    val message: String? = null,
+    val status: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiGenerateResponse(
+    val candidates: List<GeminiCandidate>? = null,
+    val error: GeminiErrorDetail? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiModelInfo(
+    val name: String = "",
+    val displayName: String? = null,
+    val supportedGenerationMethods: List<String>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiListModelsResponse(
+    val models: List<GeminiModelInfo>? = null
+)
+
+interface GeminiRestApi {
+    @GET("models")
+    suspend fun listModels(
+        @Header("x-goog-api-key") apiKey: String,
+        @Query("pageSize") pageSize: Int = 100
+    ): Response<GeminiListModelsResponse>
+
+    @POST("models/{model}:generateContent")
+    suspend fun generateContent(
+        @Path("model") model: String,
+        @Header("x-goog-api-key") apiKey: String,
+        @Body body: GeminiGenerateRequest
+    ): Response<GeminiGenerateResponse>
+}
+
+data class GeminiResult(
+    val text: String,
+    val modelUsed: String
+)
+
+/**
+ * Direct on-device Google Gemini API client with live listModels discovery
+ * and automatic model fallback across available Gemini models.
+ */
+class GeminiDirectClient {
+
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    private val logging = HttpLoggingInterceptor().apply {
+        // BASIC avoids leaking x-goog-api-key headers or user chat payloads
+        level = HttpLoggingInterceptor.Level.BASIC
+    }
+
+    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .addInterceptor(logging)
+        .build()
+
+    private val api: GeminiRestApi = Retrofit.Builder()
+        .baseUrl(Constants.GEMINI_API_BASE_URL)
+        .client(okHttpClient)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(GeminiRestApi::class.java)
+
+    suspend fun discoverAvailableModels(apiKey: String): Result<List<String>> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter your Gemini API key first."))
+        }
+        return try {
+            val response = api.listModels(apiKey = cleanKey)
+            if (!response.isSuccessful) {
+                val errBody = response.errorBody()?.string()?.take(200)
+                return Result.failure(
+                    IllegalStateException("listModels failed (HTTP ${response.code()}): ${errBody ?: "check API key"}")
+                )
+            }
+            val rawModels = response.body()?.models.orEmpty()
+            val textModels = rawModels
+                .filter { info ->
+                    val methods = info.supportedGenerationMethods.orEmpty()
+                    val shortName = info.name.removePrefix("models/").lowercase()
+                    "generateContent" in methods &&
+                        Constants.isModernGeminiModel(shortName) &&
+                        !shortName.contains("embedding") &&
+                        !shortName.contains("imagen") &&
+                        !shortName.contains("veo") &&
+                        !shortName.contains("tts") &&
+                        !shortName.contains("robotics") &&
+                        !shortName.contains("computer-use")
+                }
+                .map { it.name.removePrefix("models/") }
+                .distinct()
+
+            val sorted = rankDiscoveredModels(textModels)
+            if (sorted.isEmpty()) {
+                Result.success(Constants.FALLBACK_MODEL_PRIORITY)
+            } else {
+                Result.success(sorted)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun generateWithFallback(
+        apiKey: String,
+        candidateModels: List<String>,
+        systemInstruction: String?,
+        contents: List<GeminiContent>,
+        temperature: Double = 0.65,
+        maxOutputTokens: Int = 512,
+        responseMimeType: String? = null
+    ): Result<GeminiResult> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            return Result.failure(IllegalArgumentException("Gemini API key is missing."))
+        }
+
+        val modelsToTry = (candidateModels + Constants.FALLBACK_MODEL_PRIORITY)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .distinct()
+
+        var lastError: Throwable = IllegalStateException("No Gemini models available.")
+        val systemContent = systemInstruction?.takeIf { it.isNotBlank() }?.let {
+            GeminiContent(role = "user", parts = listOf(GeminiPart(text = it)))
+        }
+        val request = GeminiGenerateRequest(
+            contents = contents,
+            systemInstruction = systemContent,
+            generationConfig = GeminiGenerationConfig(
+                temperature = temperature,
+                maxOutputTokens = maxOutputTokens,
+                responseMimeType = responseMimeType
+            )
+        )
+
+        for (model in modelsToTry) {
+            try {
+                val response = api.generateContent(
+                    model = model,
+                    apiKey = cleanKey,
+                    body = request
+                )
+                val code = response.code()
+                if (response.isSuccessful) {
+                    val replyText = response.body()
+                        ?.candidates
+                        ?.firstOrNull()
+                        ?.content
+                        ?.parts
+                        ?.mapNotNull { it.text }
+                        ?.joinToString("")
+                        ?.trim()
+                        .orEmpty()
+
+                    if (replyText.isNotBlank()) {
+                        return Result.success(GeminiResult(text = replyText, modelUsed = model))
+                    }
+                    lastError = IllegalStateException("Model $model returned an empty response.")
+                } else {
+                    val errText = response.errorBody()?.string()?.take(220) ?: "HTTP $code"
+                    lastError = IllegalStateException("[$model HTTP $code] $errText")
+                    // Stop immediately on invalid API key (401/403)
+                    if (code == 401 || code == 403) {
+                        return Result.failure(IllegalStateException("Invalid or unauthorized Gemini API Key (HTTP $code)."))
+                    }
+                    AssistantRuntimeHub.addLog(
+                        LogLevel.WARNING,
+                        "Model Fallback",
+                        "$model unavailable (HTTP $code), trying next model…"
+                    )
+                }
+            } catch (t: Throwable) {
+                lastError = t
+                AssistantRuntimeHub.addLog(
+                    LogLevel.WARNING,
+                    "Model Retry",
+                    "$model failed (${t.message?.take(60) ?: "network"}), trying fallback…"
+                )
+            }
+        }
+        return Result.failure(lastError)
+    }
+
+    suspend fun generateWhatsAppReply(
+        apiKey: String,
+        candidateModels: List<String>,
+        sender: String,
+        incomingMessage: String,
+        history: List<GeminiContent>,
+        systemInstruction: String
+    ): Result<GeminiResult> {
+        val contents = history.takeLast(16) + GeminiContent(
+            role = "user",
+            parts = listOf(GeminiPart(text = incomingMessage))
+        )
+        val fullInstruction = buildString {
+            append(systemInstruction.trim())
+            append("\nActive WhatsApp sender/chat: ").append(sender)
+            append("\nReply naturally and concisely in the sender's language (Hindi, Hinglish, or English). Do not use markdown formatting.")
+        }
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = fullInstruction,
+            contents = contents,
+            temperature = 0.7,
+            maxOutputTokens = 240
+        )
+    }
+
+    suspend fun generateShortComedyComment(
+        apiKey: String,
+        candidateModels: List<String>,
+        contextHint: String
+    ): Result<GeminiResult> {
+        val prompt = buildString {
+            append("Write one short, clean, witty, natural comedy comment for a YouTube video")
+            if (contextHint.isNotBlank()) append(" (channel/topic: $contextHint)")
+            append(". Max 12 words, friendly tone, no hashtags or quotes.")
+        }
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = "You write ultra-short, funny, positive YouTube comments.",
+            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(text = prompt)))),
+            temperature = 0.9,
+            maxOutputTokens = 60
+        )
+    }
+
+    companion object {
+        fun rankDiscoveredModels(models: List<String>): List<String> {
+            fun score(name: String): Int {
+                val lower = name.lowercase()
+                var s = 0
+                when {
+                    lower.contains("3.6") -> s += 140
+                    lower.contains("3.5") -> s += 130
+                    lower.contains("4") -> s += 125
+                    lower.contains("3.1") -> s += 120
+                    lower.contains("3.0") || lower.contains("gemini-3") -> s += 110
+                }
+                if (lower.contains("flash")) s += 20
+                else if (lower.contains("pro")) s += 10
+                if (lower.contains("lite")) s -= 5
+                if (lower.contains("preview") || lower.contains("exp")) s -= 2
+                if (lower.endsWith("latest")) s -= 1
+                return s
+            }
+            return models
+                .filter { Constants.isModernGeminiModel(it) }
+                .sortedByDescending { score(it) }
+        }
+    }
+}

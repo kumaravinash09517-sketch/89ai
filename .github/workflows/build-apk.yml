@@ -1,4 +1,4 @@
-name: Build Assistant 89 APK & Verify Render Server
+name: Build Assistant 89 APK
 
 on:
   push:
@@ -112,28 +112,3 @@ jobs:
         with:
           name: Assistant89-release-apk
           path: app/build/outputs/apk/release/*.apk
-
-  verify-render-server:
-    name: Verify Render Python Server
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: render-server/requirements.txt
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r render-server/requirements.txt
-
-      - name: Smoke-test Render FastAPI server
-        run: |
-          python -m py_compile render-server/app.py
-          python -c "import sys; sys.path.insert(0, 'render-server'); import app; res = app.health_check(); assert res.status == 'ok'; print('Render server health verified:', res)"

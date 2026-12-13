@@ -1,9 +1,0 @@
-services:
-  - type: web
-    name: assistant89-render-server
-    runtime: python
-    rootDir: render-server
-    plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health

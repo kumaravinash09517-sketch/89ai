@@ -1,6 +1,6 @@
 {
   "name": "Assistant 89",
-  "description": "WhatsApp AI auto-reply assistant powered by user-configured Gemini API and Render server.",
+  "description": "Hands-free Android AI assistant with floating overlay, direct Gemini API integration, auto model fallback, and multi-step UI automation.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

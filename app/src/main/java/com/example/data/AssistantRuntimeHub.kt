@@ -1,7 +1,8 @@
 package com.example.data
 
 import com.example.config.Constants
-import com.example.network.ChatHistoryItem
+import com.example.network.GeminiContent
+import com.example.network.GeminiPart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,6 +10,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class LogLevel {
     INFO,
@@ -36,19 +38,27 @@ data class PendingWhatsAppReply(
 data class ServiceRuntimeStatus(
     val accessibilityConnected: Boolean = false,
     val notificationListenerConnected: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
+    val overlayRunning: Boolean = false,
+    val microphonePermissionGranted: Boolean = false,
+    val notificationPostPermissionGranted: Boolean = true,
+    val isExecutingSteps: Boolean = false,
+    val overlayStatusText: String = "Ready • Tap mic or type a command",
     val activeConversationsCount: Int = 0,
     val totalRepliesSent: Int = 0,
     val lastVoiceCommand: String = ""
 )
 
 /**
- * Thread-safe singleton coordinating live service states, activity logs,
- * per-chat conversation context history, self-reply loop protection,
- * and pending accessibility dispatch queue.
+ * Thread-safe runtime coordinator for Assistant 89:
+ * - Multi-step queue state & abort control
+ * - Floating overlay status & service readiness
+ * - WhatsApp per-chat context history & self-echo loop protection
+ * - Live execution activity log
  */
 object AssistantRuntimeHub {
 
-    private val chatHistories = ConcurrentHashMap<String, MutableList<ChatHistoryItem>>()
+    private val chatHistories = ConcurrentHashMap<String, MutableList<GeminiContent>>()
     private val lastIncomingByChat = ConcurrentHashMap<String, Pair<String, Long>>()
     private val lastSentByChat = ConcurrentHashMap<String, Pair<String, Long>>()
     private val lastReplyTimeByChat = ConcurrentHashMap<String, Long>()
@@ -59,10 +69,30 @@ object AssistantRuntimeHub {
     private val _serviceStatus = MutableStateFlow(ServiceRuntimeStatus())
     val serviceStatus: StateFlow<ServiceRuntimeStatus> = _serviceStatus.asStateFlow()
 
+    private val _stepQueue = MutableStateFlow<List<PlannedStep>>(emptyList())
+    val stepQueue: StateFlow<List<PlannedStep>> = _stepQueue.asStateFlow()
+
     private val _pendingReply = MutableStateFlow<PendingWhatsAppReply?>(null)
     val pendingReply: StateFlow<PendingWhatsAppReply?> = _pendingReply.asStateFlow()
 
+    private val abortFlag = AtomicBoolean(false)
     private var sequenceId = 0L
+
+    fun updatePermissionStates(
+        accessibilityConnected: Boolean = _serviceStatus.value.accessibilityConnected,
+        notificationListenerConnected: Boolean = _serviceStatus.value.notificationListenerConnected,
+        overlayPermissionGranted: Boolean = _serviceStatus.value.overlayPermissionGranted,
+        microphonePermissionGranted: Boolean = _serviceStatus.value.microphonePermissionGranted,
+        notificationPostPermissionGranted: Boolean = _serviceStatus.value.notificationPostPermissionGranted
+    ) {
+        _serviceStatus.value = _serviceStatus.value.copy(
+            accessibilityConnected = accessibilityConnected,
+            notificationListenerConnected = notificationListenerConnected,
+            overlayPermissionGranted = overlayPermissionGranted,
+            microphonePermissionGranted = microphonePermissionGranted,
+            notificationPostPermissionGranted = notificationPostPermissionGranted
+        )
+    }
 
     fun updateAccessibilityStatus(connected: Boolean) {
         _serviceStatus.value = _serviceStatus.value.copy(accessibilityConnected = connected)
@@ -72,8 +102,59 @@ object AssistantRuntimeHub {
         _serviceStatus.value = _serviceStatus.value.copy(notificationListenerConnected = connected)
     }
 
+    fun updateOverlayRunning(running: Boolean) {
+        _serviceStatus.value = _serviceStatus.value.copy(overlayRunning = running)
+    }
+
+    fun setOverlayStatus(text: String) {
+        _serviceStatus.value = _serviceStatus.value.copy(overlayStatusText = text)
+    }
+
+    fun setExecutingSteps(executing: Boolean) {
+        _serviceStatus.value = _serviceStatus.value.copy(isExecutingSteps = executing)
+    }
+
     fun recordVoiceCommand(transcript: String) {
         _serviceStatus.value = _serviceStatus.value.copy(lastVoiceCommand = transcript)
+    }
+
+    fun setPlannedSteps(steps: List<PlannedStep>) {
+        abortFlag.set(false)
+        _stepQueue.value = steps
+    }
+
+    fun updateStepStatus(stepId: Long, status: StepStatus, detail: String = "") {
+        _stepQueue.value = _stepQueue.value.map { step ->
+            if (step.id == stepId) {
+                step.copy(
+                    status = status,
+                    detail = detail.ifBlank { step.detail }
+                )
+            } else {
+                step
+            }
+        }
+    }
+
+    fun requestAbort() {
+        abortFlag.set(true)
+        _serviceStatus.value = _serviceStatus.value.copy(
+            isExecutingSteps = false,
+            overlayStatusText = "Stopped by user"
+        )
+        _stepQueue.value = _stepQueue.value.map { step ->
+            if (step.status == StepStatus.PENDING || step.status == StepStatus.RUNNING) {
+                step.copy(status = StepStatus.SKIPPED, detail = "Stopped by user")
+            } else {
+                step
+            }
+        }
+    }
+
+    fun isAbortRequested(): Boolean = abortFlag.get()
+
+    fun resetAbort() {
+        abortFlag.set(false)
     }
 
     fun addLog(level: LogLevel, title: String, detail: String) {
@@ -85,23 +166,17 @@ object AssistantRuntimeHub {
             title = title,
             detail = detail
         )
-        val updated = (listOf(entry) + _logs.value).take(Constants.MAX_ACTIVITY_LOGS)
-        _logs.value = updated
+        _logs.value = (listOf(entry) + _logs.value).take(Constants.MAX_ACTIVITY_LOGS)
     }
 
     fun clearLogs() {
         _logs.value = emptyList()
     }
 
-    /**
-     * Checks whether an incoming notification text should be processed,
-     * rejecting echoes of our own sent messages and rapid duplicate notifications.
-     */
     fun shouldProcessIncomingMessage(chatKey: String, normalizedMessage: String): Boolean {
         val now = System.currentTimeMillis()
         if (normalizedMessage.isBlank()) return false
 
-        // 1. Ignore echoes of our own last sent reply
         val lastSent = lastSentByChat[chatKey]
         if (lastSent != null) {
             val (sentText, sentAt) = lastSent
@@ -112,7 +187,6 @@ object AssistantRuntimeHub {
             }
         }
 
-        // 2. Ignore duplicate notification re-posts for the exact same message
         val lastIncoming = lastIncomingByChat[chatKey]
         if (lastIncoming != null) {
             val (prevMsg, prevTime) = lastIncoming
@@ -121,7 +195,6 @@ object AssistantRuntimeHub {
             }
         }
 
-        // 3. Enforce per-chat cooldown so rapid bursts don't trigger spam loops
         val lastReplyAt = lastReplyTimeByChat[chatKey] ?: 0L
         if (now - lastReplyAt < Constants.REPLY_COOLDOWN_MS) {
             return false
@@ -131,7 +204,7 @@ object AssistantRuntimeHub {
         return true
     }
 
-    fun getHistorySnapshot(chatKey: String): List<ChatHistoryItem> {
+    fun getHistorySnapshot(chatKey: String): List<GeminiContent> {
         val list = chatHistories[chatKey] ?: return emptyList()
         synchronized(list) {
             return list.toList()
@@ -141,8 +214,8 @@ object AssistantRuntimeHub {
     fun appendConversationTurn(chatKey: String, userMessage: String, modelReply: String) {
         val list = chatHistories.getOrPut(chatKey) { mutableListOf() }
         synchronized(list) {
-            list.add(ChatHistoryItem(role = "user", content = userMessage))
-            list.add(ChatHistoryItem(role = "model", content = modelReply))
+            list.add(GeminiContent(role = "user", parts = listOf(GeminiPart(text = userMessage))))
+            list.add(GeminiContent(role = "model", parts = listOf(GeminiPart(text = modelReply))))
             while (list.size > Constants.MAX_HISTORY_TURNS_PER_CHAT * 2) {
                 list.removeAt(0)
             }
@@ -189,7 +262,7 @@ object AssistantRuntimeHub {
     }
 
     @Synchronized
-    private fun nextId(): Long {
+    fun nextId(): Long {
         sequenceId += 1L
         return sequenceId
     }

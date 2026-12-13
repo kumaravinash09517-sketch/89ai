@@ -18,33 +18,31 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class AssistantConfig(
     val geminiApiKey: String = Constants.DEFAULT_EMPTY_VALUE,
-    val renderServerUrl: String = Constants.DEFAULT_EMPTY_VALUE,
-    val selectedModel: String = Constants.DEFAULT_MODEL,
+    val activeModel: String = Constants.DEFAULT_MODEL,
+    val discoveredModels: List<String> = emptyList(),
     val autoReplyEnabled: Boolean = false,
+    val whatsappTargetContact: String = Constants.DEFAULT_EMPTY_VALUE,
     val customSystemPrompt: String = Constants.DEFAULT_SYSTEM_PROMPT
 ) {
-    val isReadyForAutoReply: Boolean
-        get() = geminiApiKey.isNotBlank() && isValidServerUrl(renderServerUrl)
+    val isReadyForGemini: Boolean
+        get() = geminiApiKey.isNotBlank()
 
-    companion object {
-        fun normalizeUrl(raw: String): String {
-            return raw.trim().trimEnd('/')
+    fun orderedCandidateModels(): List<String> {
+        val combined = LinkedHashSet<String>()
+        if (activeModel.isNotBlank() && Constants.isModernGeminiModel(activeModel)) {
+            combined.add(activeModel)
         }
-
-        fun isValidServerUrl(raw: String): Boolean {
-            val cleaned = normalizeUrl(raw)
-            if (cleaned.isBlank()) return false
-            return cleaned.startsWith("https://", ignoreCase = true) ||
-                cleaned.startsWith("http://localhost", ignoreCase = true) ||
-                cleaned.startsWith("http://10.0.2.2", ignoreCase = true)
-        }
+        discoveredModels
+            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .forEach { combined.add(it) }
+        Constants.FALLBACK_MODEL_PRIORITY.forEach { combined.add(it) }
+        return combined.toList()
     }
 }
 
 /**
- * Persists user-supplied Gemini API key, Render Server URL, selected Gemini 3.x model,
- * and auto-reply state in SharedPreferences with Android Keystore AES-256-GCM encryption
- * for the API key.
+ * Persists user-supplied Gemini API key (AES-256-GCM Keystore encrypted),
+ * discovered models, active fallback model, and WhatsApp loop settings.
  */
 class SecureConfigRepository private constructor(context: Context) {
 
@@ -57,24 +55,51 @@ class SecureConfigRepository private constructor(context: Context) {
     val currentConfig: AssistantConfig
         get() = _configFlow.value
 
-    fun saveUserConfiguration(
-        apiKey: String,
-        renderUrl: String,
-        model: String,
-        systemPrompt: String
-    ): AssistantConfig {
+    fun saveApiKey(apiKey: String): AssistantConfig {
         val cleanKey = apiKey.trim()
-        val cleanUrl = AssistantConfig.normalizeUrl(renderUrl)
-        val safeModel = if (model in Constants.AVAILABLE_MODELS) model else Constants.DEFAULT_MODEL
-        val cleanPrompt = systemPrompt.trim().ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
-
         prefs.edit()
             .putString(Constants.KEY_GEMINI_API_KEY, encryptSecret(cleanKey))
-            .putString(Constants.KEY_RENDER_SERVER_URL, cleanUrl)
-            .putString(Constants.KEY_SELECTED_MODEL, safeModel)
-            .putString(Constants.KEY_CUSTOM_SYSTEM_PROMPT, cleanPrompt)
+            .apply()
+        val updated = loadConfigInternal()
+        _configFlow.value = updated
+        return updated
+    }
+
+    fun saveDiscoveredModels(models: List<String>, activeModel: String? = null): AssistantConfig {
+        val cleanList = models
+            .map { it.trim() }
+            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .distinct()
+        val resolvedActive = activeModel
+            ?.takeIf { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            ?: cleanList.firstOrNull()
+            ?: Constants.DEFAULT_MODEL
+
+        prefs.edit()
+            .putString(Constants.KEY_DISCOVERED_MODELS, cleanList.joinToString(","))
+            .putString(Constants.KEY_ACTIVE_MODEL, resolvedActive)
             .apply()
 
+        val updated = loadConfigInternal()
+        _configFlow.value = updated
+        return updated
+    }
+
+    fun saveActiveModel(model: String): AssistantConfig {
+        val clean = model.trim().takeIf { Constants.isModernGeminiModel(it) } ?: Constants.DEFAULT_MODEL
+        prefs.edit().putString(Constants.KEY_ACTIVE_MODEL, clean).apply()
+        val updated = loadConfigInternal()
+        _configFlow.value = updated
+        return updated
+    }
+
+    fun saveWhatsAppSettings(targetContact: String, systemPrompt: String): AssistantConfig {
+        val cleanContact = targetContact.trim()
+        val cleanPrompt = systemPrompt.trim().ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
+        prefs.edit()
+            .putString(Constants.KEY_WHATSAPP_TARGET_CONTACT, cleanContact)
+            .putString(Constants.KEY_CUSTOM_SYSTEM_PROMPT, cleanPrompt)
+            .apply()
         val updated = loadConfigInternal()
         _configFlow.value = updated
         return updated
@@ -90,21 +115,40 @@ class SecureConfigRepository private constructor(context: Context) {
     }
 
     private fun loadConfigInternal(): AssistantConfig {
-        val rawEncryptedKey = prefs.getString(Constants.KEY_GEMINI_API_KEY, Constants.DEFAULT_EMPTY_VALUE).orEmpty()
+        val rawEncryptedKey =
+            prefs.getString(Constants.KEY_GEMINI_API_KEY, Constants.DEFAULT_EMPTY_VALUE).orEmpty()
         val decryptedKey = decryptSecret(rawEncryptedKey)
-        val url = prefs.getString(Constants.KEY_RENDER_SERVER_URL, Constants.DEFAULT_EMPTY_VALUE).orEmpty()
-        val savedModel = prefs.getString(Constants.KEY_SELECTED_MODEL, Constants.DEFAULT_MODEL).orEmpty()
-        val model = if (savedModel in Constants.AVAILABLE_MODELS) savedModel else Constants.DEFAULT_MODEL
-        val enabled = prefs.getBoolean(Constants.KEY_AUTO_REPLY_ENABLED, false)
-        val prompt = prefs.getString(Constants.KEY_CUSTOM_SYSTEM_PROMPT, Constants.DEFAULT_SYSTEM_PROMPT)
+        val rawActiveModel = prefs.getString(Constants.KEY_ACTIVE_MODEL, Constants.DEFAULT_MODEL)
             .orEmpty()
-            .ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
+            .trim()
+        val activeModel = if (Constants.isModernGeminiModel(rawActiveModel)) {
+            rawActiveModel
+        } else {
+            Constants.DEFAULT_MODEL
+        }
+        val discoveredRaw = prefs.getString(Constants.KEY_DISCOVERED_MODELS, "").orEmpty()
+        val discovered = if (discoveredRaw.isBlank()) {
+            emptyList()
+        } else {
+            discoveredRaw.split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+        }
+        val enabled = prefs.getBoolean(Constants.KEY_AUTO_REPLY_ENABLED, false)
+        val targetContact =
+            prefs.getString(Constants.KEY_WHATSAPP_TARGET_CONTACT, Constants.DEFAULT_EMPTY_VALUE)
+                .orEmpty()
+        val prompt =
+            prefs.getString(Constants.KEY_CUSTOM_SYSTEM_PROMPT, Constants.DEFAULT_SYSTEM_PROMPT)
+                .orEmpty()
+                .ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
 
         return AssistantConfig(
             geminiApiKey = decryptedKey,
-            renderServerUrl = url,
-            selectedModel = model,
+            activeModel = activeModel,
+            discoveredModels = discovered,
             autoReplyEnabled = enabled,
+            whatsappTargetContact = targetContact,
             customSystemPrompt = prompt
         )
     }
@@ -124,7 +168,8 @@ class SecureConfigRepository private constructor(context: Context) {
                 .array()
             ENCRYPTED_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
         } catch (_: Throwable) {
-            PLAIN_FALLBACK_PREFIX + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            PLAIN_FALLBACK_PREFIX +
+                Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         }
     }
 
@@ -133,7 +178,8 @@ class SecureConfigRepository private constructor(context: Context) {
         return try {
             when {
                 stored.startsWith(ENCRYPTED_PREFIX) -> {
-                    val payload = Base64.decode(stored.removePrefix(ENCRYPTED_PREFIX), Base64.NO_WRAP)
+                    val payload =
+                        Base64.decode(stored.removePrefix(ENCRYPTED_PREFIX), Base64.NO_WRAP)
                     val buffer = ByteBuffer.wrap(payload)
                     val ivLength = buffer.int
                     val iv = ByteArray(ivLength)
@@ -142,11 +188,21 @@ class SecureConfigRepository private constructor(context: Context) {
                     buffer.get(cipherBytes)
 
                     val cipher = Cipher.getInstance(TRANSFORMATION)
-                    cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
+                    cipher.init(
+                        Cipher.DECRYPT_MODE,
+                        getOrCreateAesKey(),
+                        GCMParameterSpec(128, iv)
+                    )
                     String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
                 }
                 stored.startsWith(PLAIN_FALLBACK_PREFIX) -> {
-                    String(Base64.decode(stored.removePrefix(PLAIN_FALLBACK_PREFIX), Base64.NO_WRAP), Charsets.UTF_8)
+                    String(
+                        Base64.decode(
+                            stored.removePrefix(PLAIN_FALLBACK_PREFIX),
+                            Base64.NO_WRAP
+                        ),
+                        Charsets.UTF_8
+                    )
                 }
                 else -> stored
             }
@@ -160,7 +216,8 @@ class SecureConfigRepository private constructor(context: Context) {
         val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
         if (existing != null) return existing
 
-        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val keyGenerator =
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             KEYSTORE_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT

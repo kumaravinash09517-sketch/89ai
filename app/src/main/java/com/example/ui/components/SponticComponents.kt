@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,21 +23,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -47,6 +41,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -56,12 +51,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -72,7 +65,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -85,10 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.config.Constants
-import com.example.data.ActivityLogEntry
-import com.example.data.LogLevel
-import com.example.ui.ConfigDraftState
-import com.example.ui.ServerHealthState
+import com.example.ui.DashboardUiState
+import com.example.ui.ModelDiscoveryState
 import com.example.ui.theme.SponticCyan
 import com.example.ui.theme.SponticIndigo
 import com.example.ui.theme.StatusAmber
@@ -100,12 +90,13 @@ import com.example.ui.theme.StatusEmeraldBg
 
 @Composable
 fun SponticBrandHeader(
-    isRunning: Boolean,
-    selectedModel: String,
-    activeChatsCount: Int,
-    repliesSent: Int,
+    uiState: DashboardUiState,
     modifier: Modifier = Modifier
 ) {
+    val isActive = uiState.serviceStatus.isExecutingSteps ||
+        uiState.serviceStatus.overlayRunning ||
+        uiState.savedConfig.autoReplyEnabled
+
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulsePhase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -124,10 +115,7 @@ fun SponticBrandHeader(
         border = BorderStroke(
             width = 1.dp,
             brush = Brush.linearGradient(
-                colors = listOf(
-                    SponticCyan.copy(alpha = 0.45f),
-                    SponticIndigo.copy(alpha = 0.45f)
-                )
+                listOf(SponticCyan.copy(alpha = 0.5f), SponticIndigo.copy(alpha = 0.5f))
             )
         )
     ) {
@@ -135,87 +123,82 @@ fun SponticBrandHeader(
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFF0E1B34),
-                            Color(0xFF121833),
-                            Color(0xFF0A1224)
-                        )
+                        listOf(Color(0xFF0E1B34), Color(0xFF121833), Color(0xFF0A1224))
                     )
                 )
-                .padding(20.dp)
+                .padding(18.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        SponticNeuralEmblem(
-                            isActive = isRunning,
-                            pulsePhase = pulsePhase,
-                            modifier = Modifier.size(52.dp)
-                        )
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    SponticNeuralEmblem(
+                        isActive = isActive,
+                        pulsePhase = pulsePhase,
+                        modifier = Modifier.size(52.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.brand_spontic),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SponticCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = SponticIndigo.copy(alpha = 0.28f)
                             ) {
                                 Text(
-                                    text = stringResource(R.string.brand_spontic),
+                                    text = uiState.savedConfig.activeModel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SponticCyan,
-                                    fontWeight = FontWeight.Bold
+                                    color = Color(0xFFD6D4FF),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = SponticIndigo.copy(alpha = 0.25f)
-                                ) {
-                                    Text(
-                                        text = selectedModel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFD6D4FF),
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
                             }
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.displaySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = stringResource(R.string.brand_tagline),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.displaySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = uiState.serviceStatus.overlayStatusText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    MetricPill(
-                        label = "ENGINE",
-                        value = if (isRunning) stringResource(R.string.status_running) else stringResource(R.string.status_stopped),
-                        accent = if (isRunning) StatusEmerald else StatusCoral,
+                    HeaderMetricPill(
+                        label = "OVERLAY",
+                        value = if (uiState.serviceStatus.overlayRunning) "Live" else "Off",
+                        accent = if (uiState.serviceStatus.overlayRunning) StatusEmerald else StatusAmber,
                         modifier = Modifier.weight(1f)
                     )
-                    MetricPill(
-                        label = "CHATS",
-                        value = activeChatsCount.toString(),
+                    HeaderMetricPill(
+                        label = "STEPS",
+                        value = if (uiState.stepQueue.isEmpty()) "Idle" else "${uiState.stepQueue.size} Queued",
                         accent = SponticCyan,
                         modifier = Modifier.weight(1f)
                     )
-                    MetricPill(
-                        label = "REPLIES",
-                        value = repliesSent.toString(),
-                        accent = SponticIndigo,
+                    HeaderMetricPill(
+                        label = "WA LOOP",
+                        value = if (uiState.savedConfig.autoReplyEnabled) "On" else "Off",
+                        accent = if (uiState.savedConfig.autoReplyEnabled) StatusEmerald else StatusCoral,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -238,7 +221,6 @@ private fun SponticNeuralEmblem(
         Canvas(modifier = Modifier.matchParentSize()) {
             val radius = size.minDimension / 2f
             val center = Offset(size.width / 2f, size.height / 2f)
-
             if (isActive) {
                 drawCircle(
                     color = SponticCyan.copy(alpha = (1f - pulsePhase) * 0.35f),
@@ -246,12 +228,11 @@ private fun SponticNeuralEmblem(
                     center = center
                 )
             }
-
             drawCircle(
                 brush = Brush.sweepGradient(listOf(SponticCyan, SponticIndigo, SponticCyan)),
                 radius = radius * 0.86f,
                 center = center,
-                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
             )
             drawCircle(
                 color = Color(0xFF0A101F),
@@ -269,7 +250,7 @@ private fun SponticNeuralEmblem(
 }
 
 @Composable
-private fun MetricPill(
+private fun HeaderMetricPill(
     label: String,
     value: String,
     accent: Color,
@@ -279,10 +260,10 @@ private fun MetricPill(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
@@ -302,20 +283,94 @@ private fun MetricPill(
 }
 
 @Composable
-fun AutoReplyMasterControls(
-    isRunning: Boolean,
-    isListeningVoice: Boolean,
-    lastVoiceTranscript: String,
-    onToggleAutoReply: () -> Unit,
-    onMicClick: () -> Unit,
+fun FloatingOverlayControlCard(
+    overlayPermissionGranted: Boolean,
+    overlayRunning: Boolean,
+    onToggleOverlay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val mainButtonColor by animateColorAsState(
-        targetValue = if (isRunning) StatusCoral else SponticCyan,
-        label = "masterButtonColor"
-    )
-    val mainContentColor = if (isRunning) Color.White else Color(0xFF07131E)
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (overlayRunning) StatusEmeraldBg else MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Layers,
+                    contentDescription = null,
+                    tint = if (overlayRunning) StatusEmerald else SponticCyan
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Live Floating Screen Overlay",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = when {
+                        !overlayPermissionGranted -> "Tap to grant Overlay permission & float over apps"
+                        overlayRunning -> "Bubble active over other apps • Tap it to speak or type"
+                        else -> "Float a live voice/text command bubble over any app"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(
+                onClick = onToggleOverlay,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("btn_toggle_overlay"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (overlayRunning) StatusCoral else SponticCyan,
+                    contentColor = if (overlayRunning) Color.White else Color(0xFF07131E)
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BubbleChart,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (overlayRunning) "Hide" else "Launch",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MultiStepCommandCard(
+    commandText: String,
+    partialSpeechText: String,
+    isListeningVoice: Boolean,
+    isExecutingSteps: Boolean,
+    onCommandChanged: (String) -> Unit,
+    onExecuteClick: () -> Unit,
+    onStopClick: () -> Unit,
+    onMicClick: () -> Unit,
+    onSampleSelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -326,36 +381,90 @@ fun AutoReplyMasterControls(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Text(
+                text = "Hands-Free Multi-Step Command",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            OutlinedTextField(
+                value = commandText,
+                onValueChange = onCommandChanged,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("input_command_text"),
+                label = { Text(stringResource(R.string.label_command_input)) },
+                placeholder = { Text(stringResource(R.string.hint_command_input)) },
+                minLines = 2,
+                maxLines = 4,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SponticCyan,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedLabelColor = SponticCyan,
+                    cursorColor = SponticCyan
+                )
+            )
+
+            if (isListeningVoice || partialSpeechText.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StatusCoralBg.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.GraphicEq,
+                            contentDescription = null,
+                            tint = StatusCoral,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (partialSpeechText.isNotBlank()) {
+                                "Hearing: \"$partialSpeechText\""
+                            } else {
+                                stringResource(R.string.btn_voice_listening)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = onToggleAutoReply,
+                    onClick = onExecuteClick,
                     modifier = Modifier
                         .weight(1f)
-                        .height(60.dp)
-                        .testTag("btn_toggle_autoreply"),
-                    shape = RoundedCornerShape(16.dp),
+                        .height(54.dp)
+                        .testTag("btn_execute_steps"),
+                    shape = RoundedCornerShape(15.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = mainButtonColor,
-                        contentColor = mainContentColor
+                        containerColor = SponticCyan,
+                        contentColor = Color(0xFF07131E)
                     )
                 ) {
-                    Icon(
-                        imageVector = if (isRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (isExecutingSteps) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF07131E)
+                        )
+                    } else {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isRunning) {
-                            stringResource(R.string.btn_stop_autoreply)
-                        } else {
-                            stringResource(R.string.btn_start_autoreply)
-                        },
-                        style = MaterialTheme.typography.titleMedium,
+                        text = stringResource(R.string.btn_run_command),
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -364,10 +473,10 @@ fun AutoReplyMasterControls(
                 Surface(
                     onClick = onMicClick,
                     modifier = Modifier
-                        .size(60.dp)
+                        .size(54.dp)
                         .testTag("btn_voice_mic")
                         .semantics { contentDescription = micCd },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(15.dp),
                     color = if (isListeningVoice) StatusCoralBg else MaterialTheme.colorScheme.secondaryContainer,
                     border = BorderStroke(
                         1.5.dp,
@@ -378,52 +487,69 @@ fun AutoReplyMasterControls(
                         Icon(
                             imageVector = if (isListeningVoice) Icons.Outlined.GraphicEq else Icons.Filled.Mic,
                             contentDescription = null,
-                            tint = if (isListeningVoice) StatusCoral else Color(0xFFD6D4FF),
-                            modifier = Modifier.size(26.dp)
+                            tint = if (isListeningVoice) StatusCoral else Color(0xFFD6D4FF)
                         )
                     }
+                }
+
+                Button(
+                    onClick = onStopClick,
+                    modifier = Modifier
+                        .height(54.dp)
+                        .testTag("btn_stop_all"),
+                    shape = RoundedCornerShape(15.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusCoral,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Stop", fontWeight = FontWeight.Bold)
                 }
             }
 
-            if (isListeningVoice || lastVoiceTranscript.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Mic,
-                            contentDescription = null,
-                            tint = if (isListeningVoice) StatusCoral else SponticCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (isListeningVoice) {
-                                stringResource(R.string.btn_voice_listening)
-                            } else {
-                                "Voice: \"$lastVoiceTranscript\""
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Open YouTube, search AB Blogger, open channel, subscribe, play a short video, like and comment ok")
+                    },
+                    label = { Text("YouTube AB Blogger Flow") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Open YouTube, search AB Blogger, play a long video, like and comment a short comedy joke")
+                    },
+                    label = { Text("Long Video + Comedy Comment") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Start WhatsApp auto reply loop")
+                    },
+                    label = { Text("Start WhatsApp Loop") }
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ServicePermissionsCard(
-    accessibilityConnected: Boolean,
-    notificationListenerConnected: Boolean,
-    onOpenAccessibility: () -> Unit,
-    onOpenNotificationAccess: () -> Unit,
+fun GeminiDirectConfigCard(
+    apiKeyInput: String,
+    showApiKey: Boolean,
+    isKeySaved: Boolean,
+    activeModel: String,
+    discoveredModels: List<String>,
+    discoveryState: ModelDiscoveryState,
+    onApiKeyChanged: (String) -> Unit,
+    onToggleVisibility: () -> Unit,
+    onSaveKeyClick: () -> Unit,
+    onDetectModelsClick: () -> Unit,
+    onSelectModel: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -436,153 +562,6 @@ fun ServicePermissionsCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "System Permissions & Live Services",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            ServiceToggleRow(
-                icon = Icons.Filled.AccessibilityNew,
-                title = stringResource(R.string.btn_open_accessibility),
-                subtitle = "Types reply & taps Send in WhatsApp",
-                isActive = accessibilityConnected,
-                testTag = "btn_accessibility_settings",
-                statusContentDescription = stringResource(R.string.cd_accessibility_status),
-                onClick = onOpenAccessibility
-            )
-
-            ServiceToggleRow(
-                icon = Icons.Filled.NotificationsActive,
-                title = stringResource(R.string.btn_open_notification),
-                subtitle = "Reads incoming WhatsApp & WA Business chats",
-                isActive = notificationListenerConnected,
-                testTag = "btn_notification_settings",
-                statusContentDescription = stringResource(R.string.cd_notification_status),
-                onClick = onOpenNotificationAccess
-            )
-        }
-    }
-}
-
-@Composable
-private fun ServiceToggleRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    isActive: Boolean,
-    testTag: String,
-    statusContentDescription: String,
-    onClick: () -> Unit
-) {
-    val badgeBg = if (isActive) StatusEmeraldBg else StatusAmberBg
-    val badgeFg = if (isActive) StatusEmerald else StatusAmber
-    val badgeText = if (isActive) stringResource(R.string.status_active) else stringResource(R.string.status_inactive)
-
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.35f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(badgeBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = badgeFg,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = badgeBg,
-                modifier = Modifier.semantics { contentDescription = "$statusContentDescription: $badgeText" }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(badgeFg)
-                    )
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = badgeFg,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun ConfigurationCard(
-    draft: ConfigDraftState,
-    isConfigured: Boolean,
-    healthState: ServerHealthState,
-    onApiKeyChanged: (String) -> Unit,
-    onToggleApiKeyVisibility: () -> Unit,
-    onRenderUrlChanged: (String) -> Unit,
-    onModelSelected: (String) -> Unit,
-    onSystemPromptChanged: (String) -> Unit,
-    onSaveClick: () -> Unit,
-    onTestServerClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -592,44 +571,28 @@ fun ConfigurationCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = SponticCyan
-                    )
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SponticCyan)
                     Text(
-                        text = "AI & Render Configuration",
+                        text = "Direct Gemini API & Models",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (isConfigured) StatusEmeraldBg else StatusAmberBg
+                    color = if (isKeySaved) StatusEmeraldBg else StatusAmberBg
                 ) {
                     Text(
-                        text = if (isConfigured) {
-                            stringResource(R.string.status_configured)
-                        } else {
-                            stringResource(R.string.status_missing)
-                        },
+                        text = if (isKeySaved) stringResource(R.string.status_configured) else stringResource(R.string.status_missing),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isConfigured) StatusEmerald else StatusAmber,
+                        color = if (isKeySaved) StatusEmerald else StatusAmber,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            val fieldColors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = SponticCyan,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                focusedLabelColor = SponticCyan,
-                cursorColor = SponticCyan
-            )
-
             OutlinedTextField(
-                value = draft.apiKeyInput,
+                value = apiKeyInput,
                 onValueChange = onApiKeyChanged,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -639,100 +602,25 @@ fun ConfigurationCard(
                 leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
                 trailingIcon = {
                     IconButton(
-                        onClick = onToggleApiKeyVisibility,
+                        onClick = onToggleVisibility,
                         modifier = Modifier.testTag("btn_toggle_api_key_visibility")
                     ) {
                         Icon(
-                            imageVector = if (draft.showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                             contentDescription = stringResource(R.string.cd_toggle_key_visibility)
                         )
                     }
                 },
-                visualTransformation = if (draft.showApiKey) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                colors = fieldColors,
-                shape = RoundedCornerShape(14.dp)
-            )
-
-            OutlinedTextField(
-                value = draft.renderUrlInput,
-                onValueChange = onRenderUrlChanged,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("input_render_server_url"),
-                label = { Text(stringResource(R.string.label_render_url)) },
-                placeholder = { Text(stringResource(R.string.hint_render_url)) },
-                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                colors = fieldColors,
-                shape = RoundedCornerShape(14.dp)
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.label_model_select),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SponticCyan,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedLabelColor = SponticCyan,
+                    cursorColor = SponticCyan
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Constants.AVAILABLE_MODELS.forEach { model ->
-                        val selected = draft.selectedModel == model
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            },
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) SponticCyan else MaterialTheme.colorScheme.outline
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onModelSelected(model) }
-                                .testTag("model_chip_$model")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = model,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) SponticCyan else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = draft.systemPromptInput,
-                onValueChange = onSystemPromptChanged,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("input_system_persona"),
-                label = { Text(stringResource(R.string.label_system_persona)) },
-                placeholder = { Text(stringResource(R.string.hint_system_persona)) },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
-                minLines = 2,
-                maxLines = 4,
-                colors = fieldColors,
-                shape = RoundedCornerShape(14.dp)
             )
 
             Row(
@@ -740,11 +628,11 @@ fun ConfigurationCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = onSaveClick,
+                    onClick = onSaveKeyClick,
                     modifier = Modifier
                         .weight(1f)
-                        .height(50.dp)
-                        .testTag("btn_save_config"),
+                        .height(48.dp)
+                        .testTag("btn_save_api_key"),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SponticCyan,
@@ -753,48 +641,82 @@ fun ConfigurationCard(
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.btn_save_config),
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(stringResource(R.string.btn_save_key), fontWeight = FontWeight.Bold)
                 }
 
                 FilledTonalButton(
-                    onClick = onTestServerClick,
-                    enabled = healthState !is ServerHealthState.Checking,
+                    onClick = onDetectModelsClick,
+                    enabled = discoveryState !is ModelDiscoveryState.Discovering,
                     modifier = Modifier
-                        .height(50.dp)
-                        .testTag("btn_test_server"),
+                        .height(48.dp)
+                        .testTag("btn_detect_models"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    if (healthState is ServerHealthState.Checking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
+                    if (discoveryState is ModelDiscoveryState.Discovering) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Filled.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.btn_test_server))
+                    Text(stringResource(R.string.btn_discover_models))
                 }
             }
 
-            when (healthState) {
-                is ServerHealthState.Online -> {
-                    StatusBanner(
+            val modelsToShow = discoveredModels.ifEmpty { Constants.FALLBACK_MODEL_PRIORITY }.take(6)
+            Text(
+                text = "Auto-Fallback Chain (tap to prioritize):",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                modelsToShow.forEach { model ->
+                    val selected = model == activeModel
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) SponticCyan else MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectModel(model) }
+                            .testTag("model_chip_$model")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = model,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) SponticCyan else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            when (discoveryState) {
+                is ModelDiscoveryState.Ready -> {
+                    InlineStatusBanner(
                         icon = Icons.Filled.CheckCircle,
-                        text = "Connected: ${healthState.detail}",
-                        bgColor = StatusEmeraldBg,
-                        fgColor = StatusEmerald
+                        text = "Detected ${discoveryState.models.size} Gemini models • Active: ${discoveryState.activeModel}",
+                        bg = StatusEmeraldBg,
+                        fg = StatusEmerald
                     )
                 }
-                is ServerHealthState.Error -> {
-                    StatusBanner(
+                is ModelDiscoveryState.Error -> {
+                    InlineStatusBanner(
                         icon = Icons.Filled.ErrorOutline,
-                        text = healthState.message,
-                        bgColor = StatusCoralBg,
-                        fgColor = StatusCoral
+                        text = discoveryState.message,
+                        bg = StatusCoralBg,
+                        fg = StatusCoral
                     )
                 }
                 else -> Unit
@@ -804,37 +726,13 @@ fun ConfigurationCard(
 }
 
 @Composable
-private fun StatusBanner(
-    icon: ImageVector,
-    text: String,
-    bgColor: Color,
-    fgColor: Color
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = bgColor,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = fgColor, modifier = Modifier.size(18.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = fgColor
-            )
-        }
-    }
-}
-
-@Composable
-fun ActivityLogCard(
-    logs: List<ActivityLogEntry>,
-    onClearLogs: () -> Unit,
-    onResetChats: () -> Unit,
+fun WhatsAppLoopCard(
+    isLoopRunning: Boolean,
+    targetContact: String,
+    personaPrompt: String,
+    onTargetContactChanged: (String) -> Unit,
+    onPersonaChanged: (String) -> Unit,
+    onToggleLoop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -845,115 +743,100 @@ fun ActivityLogCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = SponticCyan)
                 Text(
-                    text = "Live Activity Stream",
+                    text = "Ongoing WhatsApp Chat Loop",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(
-                        onClick = onResetChats,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_reset_chats"),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.btn_clear_history), style = MaterialTheme.typography.labelLarge)
-                    }
-                    TextButton(
-                        onClick = onClearLogs,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_clear_logs")
-                    ) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.btn_clear_logs))
-                    }
-                }
             }
 
-            if (logs.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No activity yet. Incoming WhatsApp messages and AI replies will stream here in real time.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    logs.take(25).forEach { entry ->
-                        LogEntryRow(entry = entry)
-                    }
-                }
+            OutlinedTextField(
+                value = targetContact,
+                onValueChange = onTargetContactChanged,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("input_whatsapp_contact"),
+                label = { Text(stringResource(R.string.label_target_contact)) },
+                placeholder = { Text(stringResource(R.string.hint_target_contact)) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SponticCyan,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedLabelColor = SponticCyan
+                )
+            )
+
+            OutlinedTextField(
+                value = personaPrompt,
+                onValueChange = onPersonaChanged,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("input_whatsapp_persona"),
+                label = { Text(stringResource(R.string.label_system_persona)) },
+                placeholder = { Text(stringResource(R.string.hint_system_persona)) },
+                minLines = 2,
+                maxLines = 3,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SponticCyan,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedLabelColor = SponticCyan
+                )
+            )
+
+            Button(
+                onClick = onToggleLoop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("btn_toggle_whatsapp_loop"),
+                shape = RoundedCornerShape(15.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isLoopRunning) StatusCoral else SponticIndigo,
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(
+                    imageVector = if (isLoopRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isLoopRunning) stringResource(R.string.btn_stop_autoreply) else stringResource(R.string.btn_start_autoreply),
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LogEntryRow(entry: ActivityLogEntry) {
-    val accent = when (entry.level) {
-        LogLevel.INFO -> SponticCyan
-        LogLevel.SUCCESS -> StatusEmerald
-        LogLevel.WARNING -> StatusAmber
-        LogLevel.ERROR -> StatusCoral
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f))
-            .border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top
+private fun InlineStatusBanner(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    bg: Color,
+    fg: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 5.dp)
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(accent)
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = entry.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = accent
-                )
-                Text(
-                    text = entry.timestamp,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text(
-                text = entry.detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+            Text(text = text, style = MaterialTheme.typography.bodyMedium, color = fg)
         }
     }
 }
