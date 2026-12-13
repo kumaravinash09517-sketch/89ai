@@ -43,16 +43,22 @@ data class ServiceRuntimeStatus(
     val microphonePermissionGranted: Boolean = false,
     val notificationPostPermissionGranted: Boolean = true,
     val isExecutingSteps: Boolean = false,
+    val isListeningVoice: Boolean = false,
+    val isSpeakingTts: Boolean = false,
+    val activeMicOwner: String = "",
     val overlayStatusText: String = "Ready • Tap mic or type a command",
+    val latestAssistantReply: String = "",
     val activeConversationsCount: Int = 0,
     val totalRepliesSent: Int = 0,
-    val lastVoiceCommand: String = ""
+    val lastVoiceCommand: String = "",
+    val lastGeneratedFilePath: String = ""
 )
 
 /**
  * Thread-safe runtime coordinator for Assistant 89:
  * - Multi-step queue state & abort control
- * - Floating overlay status & service readiness
+ * - Live screen snapshot & conversational Q&A memory
+ * - Single-owner voice microphone coordination across MainActivity and OverlayService
  * - WhatsApp per-chat context history & self-echo loop protection
  * - Live execution activity log
  */
@@ -62,6 +68,7 @@ object AssistantRuntimeHub {
     private val lastIncomingByChat = ConcurrentHashMap<String, Pair<String, Long>>()
     private val lastSentByChat = ConcurrentHashMap<String, Pair<String, Long>>()
     private val lastReplyTimeByChat = ConcurrentHashMap<String, Long>()
+    private val assistantDialogHistory = mutableListOf<GeminiContent>()
 
     private val _logs = MutableStateFlow<List<ActivityLogEntry>>(emptyList())
     val logs: StateFlow<List<ActivityLogEntry>> = _logs.asStateFlow()
@@ -75,8 +82,15 @@ object AssistantRuntimeHub {
     private val _pendingReply = MutableStateFlow<PendingWhatsAppReply?>(null)
     val pendingReply: StateFlow<PendingWhatsAppReply?> = _pendingReply.asStateFlow()
 
+    private val _screenSnapshot = MutableStateFlow(ScreenSnapshot())
+    val screenSnapshot: StateFlow<ScreenSnapshot> = _screenSnapshot.asStateFlow()
+
+    private val _conversation = MutableStateFlow<List<ConversationMessage>>(emptyList())
+    val conversation: StateFlow<List<ConversationMessage>> = _conversation.asStateFlow()
+
     private val abortFlag = AtomicBoolean(false)
     private var sequenceId = 0L
+    private var activeVoiceStopCallback: (() -> Unit)? = null
 
     fun updatePermissionStates(
         accessibilityConnected: Boolean = _serviceStatus.value.accessibilityConnected,
@@ -114,8 +128,112 @@ object AssistantRuntimeHub {
         _serviceStatus.value = _serviceStatus.value.copy(isExecutingSteps = executing)
     }
 
+    fun setSpeakingTts(speaking: Boolean) {
+        _serviceStatus.value = _serviceStatus.value.copy(isSpeakingTts = speaking)
+    }
+
+    /**
+     * Prevents microphone conflicts between MainActivity and OverlayService.
+     */
+    @Synchronized
+    fun claimMicrophoneOwner(owner: String, stopCallback: () -> Unit) {
+        val currentOwner = _serviceStatus.value.activeMicOwner
+        if (currentOwner.isNotBlank() && currentOwner != owner) {
+            runCatching { activeVoiceStopCallback?.invoke() }
+        }
+        activeVoiceStopCallback = stopCallback
+        _serviceStatus.value = _serviceStatus.value.copy(
+            activeMicOwner = owner,
+            isListeningVoice = true
+        )
+    }
+
+    @Synchronized
+    fun releaseMicrophoneOwner(owner: String, listening: Boolean = false) {
+        if (_serviceStatus.value.activeMicOwner == owner || !listening) {
+            if (!listening && _serviceStatus.value.activeMicOwner == owner) {
+                activeVoiceStopCallback = null
+                _serviceStatus.value = _serviceStatus.value.copy(
+                    activeMicOwner = "",
+                    isListeningVoice = false
+                )
+            } else {
+                _serviceStatus.value = _serviceStatus.value.copy(isListeningVoice = listening)
+            }
+        }
+    }
+
+    fun updateScreenSnapshot(snapshot: ScreenSnapshot) {
+        _screenSnapshot.value = snapshot
+    }
+
+    fun setLastGeneratedFilePath(path: String) {
+        _serviceStatus.value = _serviceStatus.value.copy(lastGeneratedFilePath = path)
+    }
+
     fun recordVoiceCommand(transcript: String) {
         _serviceStatus.value = _serviceStatus.value.copy(lastVoiceCommand = transcript)
+    }
+
+    fun appendAssistantConversation(userText: String, assistantText: String, modelTag: String = "") {
+        val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val nowStr = formatter.format(Date())
+        val items = mutableListOf<ConversationMessage>()
+        if (userText.isNotBlank()) {
+            items.add(
+                ConversationMessage(
+                    id = nextId(),
+                    isUser = true,
+                    text = userText.trim(),
+                    timestamp = nowStr
+                )
+            )
+        }
+        if (assistantText.isNotBlank()) {
+            items.add(
+                ConversationMessage(
+                    id = nextId(),
+                    isUser = false,
+                    text = assistantText.trim(),
+                    modelTag = modelTag,
+                    timestamp = nowStr
+                )
+            )
+        }
+        _conversation.value = (_conversation.value + items).takeLast(Constants.MAX_CONVERSATION_ITEMS)
+        if (assistantText.isNotBlank()) {
+            _serviceStatus.value = _serviceStatus.value.copy(latestAssistantReply = assistantText.trim())
+        }
+
+        synchronized(assistantDialogHistory) {
+            if (userText.isNotBlank()) {
+                assistantDialogHistory.add(
+                    GeminiContent(role = "user", parts = listOf(GeminiPart(text = userText.trim())))
+                )
+            }
+            if (assistantText.isNotBlank()) {
+                assistantDialogHistory.add(
+                    GeminiContent(role = "model", parts = listOf(GeminiPart(text = assistantText.trim())))
+                )
+            }
+            while (assistantDialogHistory.size > 14) {
+                assistantDialogHistory.removeAt(0)
+            }
+        }
+    }
+
+    fun getAssistantDialogHistorySnapshot(): List<GeminiContent> {
+        synchronized(assistantDialogHistory) {
+            return assistantDialogHistory.toList()
+        }
+    }
+
+    fun clearAssistantConversation() {
+        _conversation.value = emptyList()
+        synchronized(assistantDialogHistory) {
+            assistantDialogHistory.clear()
+        }
+        _serviceStatus.value = _serviceStatus.value.copy(latestAssistantReply = "")
     }
 
     fun setPlannedSteps(steps: List<PlannedStep>) {

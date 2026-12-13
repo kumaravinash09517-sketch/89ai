@@ -22,7 +22,9 @@ data class AssistantConfig(
     val discoveredModels: List<String> = emptyList(),
     val autoReplyEnabled: Boolean = false,
     val whatsappTargetContact: String = Constants.DEFAULT_EMPTY_VALUE,
-    val customSystemPrompt: String = Constants.DEFAULT_SYSTEM_PROMPT
+    val customSystemPrompt: String = Constants.DEFAULT_SYSTEM_PROMPT,
+    val continuousVoiceMode: Boolean = false,
+    val voiceTtsEnabled: Boolean = true
 ) {
     val isReadyForGemini: Boolean
         get() = geminiApiKey.isNotBlank()
@@ -42,7 +44,7 @@ data class AssistantConfig(
 
 /**
  * Persists user-supplied Gemini API key (AES-256-GCM Keystore encrypted),
- * discovered models, active fallback model, and WhatsApp loop settings.
+ * discovered 3.x/4.x models, active fallback model, voice/TTS preferences, and WhatsApp loop settings.
  */
 class SecureConfigRepository private constructor(context: Context) {
 
@@ -110,6 +112,16 @@ class SecureConfigRepository private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(autoReplyEnabled = enabled)
     }
 
+    fun setContinuousVoiceMode(enabled: Boolean) {
+        prefs.edit().putBoolean(Constants.KEY_CONTINUOUS_VOICE, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(continuousVoiceMode = enabled)
+    }
+
+    fun setVoiceTtsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(Constants.KEY_VOICE_TTS_ENABLED, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(voiceTtsEnabled = enabled)
+    }
+
     fun refreshFromPrefs() {
         _configFlow.value = loadConfigInternal()
     }
@@ -142,6 +154,8 @@ class SecureConfigRepository private constructor(context: Context) {
             prefs.getString(Constants.KEY_CUSTOM_SYSTEM_PROMPT, Constants.DEFAULT_SYSTEM_PROMPT)
                 .orEmpty()
                 .ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
+        val continuousVoice = prefs.getBoolean(Constants.KEY_CONTINUOUS_VOICE, false)
+        val voiceTts = prefs.getBoolean(Constants.KEY_VOICE_TTS_ENABLED, true)
 
         return AssistantConfig(
             geminiApiKey = decryptedKey,
@@ -149,7 +163,9 @@ class SecureConfigRepository private constructor(context: Context) {
             discoveredModels = discovered,
             autoReplyEnabled = enabled,
             whatsappTargetContact = targetContact,
-            customSystemPrompt = prompt
+            customSystemPrompt = prompt,
+            continuousVoiceMode = continuousVoice,
+            voiceTtsEnabled = voiceTts
         )
     }
 

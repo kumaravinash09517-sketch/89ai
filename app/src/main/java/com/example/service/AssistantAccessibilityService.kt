@@ -1,14 +1,16 @@
 package com.example.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.os.Build
-import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.config.Constants
 import com.example.data.AssistantRuntimeHub
 import com.example.data.LogLevel
 import com.example.data.PendingWhatsAppReply
+import com.example.data.ScreenSnapshot
 import com.example.data.SecureConfigRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,12 +19,17 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 /**
- * Full-screen UI automation agent for Assistant 89.
- * Handles YouTube multi-step flows (search, channel, subscribe, short/long video, like, comment),
- * WhatsApp messaging & ongoing auto-reply dispatch, and general app UI actions.
+ * Screen-aware UI automation agent for Assistant 89.
+ * - Waits and polls the accessibility tree until target apps/screens finish loading
+ * - Uses smart tap (Accessibility click -> parent click -> GestureDescription coordinate tap)
+ * - Fixes YouTube Subscribe / Like / Comment / Send on both regular videos and Shorts
+ * - Fixes WhatsApp contact search, text messaging, gallery photo/video send, audio/video calls, and auto-reply loop
+ * - Supports generic app search, UI element tapping, scrolling, Instagram/Facebook, Chrome, Settings, and Games
  */
 class AssistantAccessibilityService : AccessibilityService() {
 
@@ -33,10 +40,11 @@ class AssistantAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         AssistantRuntimeHub.updateAccessibilityStatus(true)
+        refreshScreenSnapshot()
         AssistantRuntimeHub.addLog(
             LogLevel.INFO,
             "Accessibility Agent Connected",
-            "Ready for hands-free YouTube, WhatsApp, and multi-app automation."
+            "Screen-aware wait, gesture fallback, YouTube, WhatsApp, and multi-app automation active."
         )
 
         serviceScope.launch {
@@ -52,6 +60,11 @@ class AssistantAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            refreshScreenSnapshot()
+        }
+
         if (pkg in Constants.WHATSAPP_PACKAGES && AssistantRuntimeHub.pendingReply.value != null) {
             tryDispatchPendingWhatsAppReply()
         }
@@ -68,121 +81,365 @@ class AssistantAccessibilityService : AccessibilityService() {
         serviceScope.cancel()
     }
 
+    // ------------------------------------------------------------------------
+    // Screen Context & Load-Wait Engine ("Look Before Tap")
+    // ------------------------------------------------------------------------
+
+    fun refreshScreenSnapshot(): ScreenSnapshot {
+        val snapshot = ScreenInspector.captureSnapshot(rootInActiveWindow, packageManager)
+        AssistantRuntimeHub.updateScreenSnapshot(snapshot)
+        return snapshot
+    }
+
     fun isYouTubeActive(): Boolean {
         return rootInActiveWindow?.packageName?.toString() == Constants.PACKAGE_YOUTUBE
     }
 
+    fun isWhatsAppActive(): Boolean {
+        return rootInActiveWindow?.packageName?.toString() in Constants.WHATSAPP_PACKAGES
+    }
+
+    suspend fun waitForPackageReady(
+        expectedPackages: Set<String>,
+        timeoutMs: Long = Constants.APP_LOAD_WAIT_TIMEOUT_MS
+    ): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (AssistantRuntimeHub.isAbortRequested()) return false
+            val root = rootInActiveWindow
+            val pkg = root?.packageName?.toString().orEmpty()
+            if (pkg in expectedPackages && root != null && root.childCount > 0) {
+                val snap = ScreenInspector.captureSnapshot(root, packageManager)
+                AssistantRuntimeHub.updateScreenSnapshot(snap)
+                if (snap.elements.isNotEmpty() || snap.totalNodes >= 4) {
+                    return true
+                }
+            }
+            delay(Constants.UI_POLL_INTERVAL_MS)
+        }
+        refreshScreenSnapshot()
+        return false
+    }
+
+    suspend fun waitForAnyEditableOrReady(timeoutMs: Long = 3_500L): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            val root = rootInActiveWindow
+            if (root != null && ScreenInspector.findEditableNode(root) != null) return true
+            delay(180L)
+        }
+        return false
+    }
+
+    private suspend fun waitForNode(
+        timeoutMs: Long = 4_200L,
+        scrollAfterMs: Long = 1_400L,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        val start = System.currentTimeMillis()
+        var scrolledOnce = false
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (AssistantRuntimeHub.isAbortRequested()) return null
+            val root = rootInActiveWindow
+            if (root != null) {
+                val found = ScreenInspector.findNodeRecursive(root, predicate = predicate)
+                if (found != null) return found
+                if (!scrolledOnce && System.currentTimeMillis() - start >= scrollAfterMs) {
+                    scrolledOnce = true
+                    ScreenInspector.scrollMainListForward(root)
+                }
+            }
+            delay(Constants.UI_POLL_INTERVAL_MS)
+        }
+        return null
+    }
+
     // ------------------------------------------------------------------------
-    // General & YouTube Multi-Step Automation Actions
+    // Smart Tap & Gesture Dispatch
+    // ------------------------------------------------------------------------
+
+    suspend fun smartTapNode(node: AccessibilityNodeInfo): Boolean {
+        if (ScreenInspector.clickNodeOrParent(node)) {
+            return true
+        }
+        val center = ScreenInspector.getNodeBoundsCenter(node) ?: return false
+        return dispatchTapGesture(center.first, center.second)
+    }
+
+    suspend fun dispatchTapGesture(x: Float, y: Float): Boolean {
+        if (x < 0f || y < 0f) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 85L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return suspendCancellableCoroutine { cont ->
+            val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }, null)
+            if (!dispatched && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    }
+
+    suspend fun dispatchNormalizedTap(xRatio: Float, yRatio: Float): Boolean {
+        val dm = resources.displayMetrics
+        val x = (dm.widthPixels * xRatio.coerceIn(0.05f, 0.95f))
+        val y = (dm.heightPixels * yRatio.coerceIn(0.05f, 0.95f))
+        return dispatchTapGesture(x, y)
+    }
+
+    suspend fun scrollScreen(direction: String): Boolean {
+        val dir = direction.uppercase()
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+
+        val root = rootInActiveWindow
+        if (root != null) {
+            if (dir == "DOWN" && ScreenInspector.scrollMainListForward(root)) return true
+            if (dir == "UP" && ScreenInspector.scrollMainListBackward(root)) return true
+        }
+
+        val (sx, sy, ex, ey) = when (dir) {
+            "UP" -> listOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f)
+            "LEFT" -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
+            "RIGHT" -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+            else -> listOf(w * 0.5f, h * 0.76f, w * 0.5f, h * 0.25f) // DOWN
+        }
+        return dispatchSwipeGesture(sx, sy, ex, ey, 340L)
+    }
+
+    suspend fun dispatchSwipeGesture(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 320L
+    ): Boolean {
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(100L, 1200L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return suspendCancellableCoroutine { cont ->
+            val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }, null)
+            if (!dispatched && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    }
+
+    fun performGlobalNavigation(actionName: String): Boolean {
+        val code = when (actionName.uppercase()) {
+            "BACK" -> GLOBAL_ACTION_BACK
+            "HOME" -> GLOBAL_ACTION_HOME
+            "RECENTS" -> GLOBAL_ACTION_RECENTS
+            "NOTIFICATIONS" -> GLOBAL_ACTION_NOTIFICATIONS
+            "QUICK_SETTINGS" -> GLOBAL_ACTION_QUICK_SETTINGS
+            else -> GLOBAL_ACTION_BACK
+        }
+        return performGlobalAction(code)
+    }
+
+    // ------------------------------------------------------------------------
+    // Generic Screen-Aware Element Tap & Text Entry
+    // ------------------------------------------------------------------------
+
+    suspend fun tapElementByLabel(label: String): Boolean {
+        val clean = label.trim()
+        if (clean.isBlank()) return false
+        val tokens = clean.lowercase().split(" ").filter { it.length >= 2 }
+
+        val target = waitForNode(timeoutMs = 3_600L, scrollAfterMs = 1_100L) { node ->
+            if (!node.isVisibleToUser || node.isEditable) return@waitForNode false
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val matches = text.contains(clean, ignoreCase = true) ||
+                desc.contains(clean, ignoreCase = true) ||
+                (tokens.size >= 2 && tokens.all { t -> text.contains(t, true) || desc.contains(t, true) }) ||
+                id.contains(clean.lowercase().replace(" ", "_"))
+            matches && ScreenInspector.isClickableOrHasClickableParent(node)
+        } ?: waitForNode(timeoutMs = 1_600L, scrollAfterMs = 1_200L) { node ->
+            if (!node.isVisibleToUser) return@waitForNode false
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            text.contains(clean, ignoreCase = true) || desc.contains(clean, ignoreCase = true)
+        }
+
+        if (target == null) return false
+        val tapped = smartTapNode(target)
+        if (tapped) delay(550L)
+        refreshScreenSnapshot()
+        return tapped
+    }
+
+    suspend fun typeIntoFocusedOrMatchingField(textToType: String, hintFilter: String = ""): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val field = if (hintFilter.isNotBlank()) {
+            ScreenInspector.findNodeRecursive(root) { node ->
+                node.isEditable && (
+                    node.hintText?.toString()?.contains(hintFilter, ignoreCase = true) == true ||
+                        node.text?.toString()?.contains(hintFilter, ignoreCase = true) == true ||
+                        node.contentDescription?.toString()?.contains(hintFilter, ignoreCase = true) == true
+                    )
+            } ?: ScreenInspector.findEditableNode(root)
+        } else {
+            ScreenInspector.findEditableNode(root)
+        } ?: return false
+
+        smartTapNode(field)
+        delay(220L)
+        return ScreenInspector.setTextWithFallback(applicationContext, field, textToType)
+    }
+
+    // ------------------------------------------------------------------------
+    // Search In Active App (YouTube, WhatsApp, Instagram, Facebook, Chrome, Play Store, Settings)
     // ------------------------------------------------------------------------
 
     suspend fun performSearchInActiveApp(query: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()
 
-        // Step A: Find an already-open search EditText
         var editNode = findSearchEditText(root, pkg)
         if (editNode == null) {
-            // Step B: Click Search icon/button first
-            val searchButton = findNodeRecursive(root) { node ->
+            val searchButton = ScreenInspector.findNodeRecursive(root) { node ->
+                if (!node.isVisibleToUser) return@findNodeRecursive false
                 val id = node.viewIdResourceName.orEmpty().lowercase()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
                 val text = node.text?.toString()?.trim().orEmpty().lowercase()
-                (node.isClickable || isParentClickable(node)) && (
+                ScreenInspector.isClickableOrHasClickableParent(node) && (
                     id.contains("menu_item_search") ||
                         id.contains("menuitem_search") ||
                         id.contains("search_button") ||
+                        id.contains("search_bar") ||
+                        id.contains("action_search") ||
                         desc == "search" ||
                         desc.contains("search youtube") ||
+                        desc.contains("ask meta ai") ||
                         desc.contains("खोजें") ||
                         text == "search" ||
-                        text.contains("search youtube")
+                        text.contains("search youtube") ||
+                        text.contains("ask meta ai")
                     )
-            } ?: return false
+            }
 
-            if (!clickNodeOrParent(searchButton)) return false
-            delay(750L)
-
-            val refreshed = rootInActiveWindow ?: return false
-            editNode = findSearchEditText(refreshed, pkg) ?: return false
+            if (searchButton != null) {
+                smartTapNode(searchButton)
+                waitForAnyEditableOrReady(timeoutMs = 2_400L)
+                val refreshed = rootInActiveWindow ?: return false
+                editNode = findSearchEditText(refreshed, pkg)
+            }
         }
 
-        editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        if (!setText(editNode, query)) return false
-        delay(550L)
+        val input = editNode ?: return false
+        smartTapNode(input)
+        delay(200L)
+        if (!ScreenInspector.setTextWithFallback(applicationContext, input, query)) return false
+        delay(650L)
 
-        // Submit via IME Enter (API 30+) or tap first suggestion / search submit icon
+        // For WhatsApp, do NOT press IME enter immediately if results list already updates live
+        if (pkg in Constants.WHATSAPP_PACKAGES) {
+            delay(500L)
+            return true
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+            if (input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                delay(950L)
+                refreshScreenSnapshot()
                 return true
             }
         }
 
         val afterTypeRoot = rootInActiveWindow ?: return true
-        val suggestion = findNodeRecursive(afterTypeRoot) { node ->
+        val suggestion = ScreenInspector.findNodeRecursive(afterTypeRoot) { node ->
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val text = node.text?.toString()?.trim().orEmpty()
-            (id.contains("search_suggestion") || id.contains("text")) &&
-                text.equals(query, ignoreCase = true) &&
-                !node.isEditable
+            !node.isEditable &&
+                (id.contains("search_suggestion") || id.contains("text")) &&
+                text.equals(query, ignoreCase = true)
         }
-        if (suggestion != null && clickNodeOrParent(suggestion)) {
+        if (suggestion != null && smartTapNode(suggestion)) {
+            delay(950L)
             return true
         }
 
-        val submitBtn = findNodeRecursive(afterTypeRoot) { node ->
+        val submitBtn = ScreenInspector.findNodeRecursive(afterTypeRoot) { node ->
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
             val id = node.viewIdResourceName.orEmpty().lowercase()
-            node.isClickable && (
+            ScreenInspector.isClickableOrHasClickableParent(node) && (
                 id.contains("search_go_btn") ||
                     desc == "search" ||
                     desc.contains("submit")
                 )
         }
-        return submitBtn?.let { clickNodeOrParent(it) } ?: false
+        return submitBtn?.let { smartTapNode(it) } ?: true
     }
 
-    fun tapChannelOrTextResult(query: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+    // ------------------------------------------------------------------------
+    // YouTube Multi-Step Actions (Regular Videos & Shorts)
+    // ------------------------------------------------------------------------
+
+    suspend fun tapChannelOrTextResult(query: String): Boolean {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return false
 
-        val match = findNodeRecursive(root) { node ->
-            if (node.isEditable) return@findNodeRecursive false
+        val match = waitForNode(timeoutMs = 4_500L, scrollAfterMs = 1_300L) { node ->
+            if (!node.isVisibleToUser || node.isEditable) return@waitForNode false
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val matchesText = text.contains(cleanQuery, ignoreCase = true) ||
                 desc.contains(cleanQuery, ignoreCase = true)
-            matchesText && (id.contains("channel") || id.contains("title") || isClickableOrHasClickableParent(node))
-        }
-        if (match != null && clickNodeOrParent(match)) return true
+            matchesText && (id.contains("channel") || id.contains("title") || ScreenInspector.isClickableOrHasClickableParent(node))
+        } ?: return false
 
-        // Fallback: scroll once to bring result into view
-        scrollMainListForward(root)
-        return false
+        val tapped = smartTapNode(match)
+        if (tapped) delay(1_100L)
+        refreshScreenSnapshot()
+        return tapped
     }
 
-    fun tapSubscribeButton(): Boolean {
+    suspend fun tapSubscribeButton(): Boolean {
         val root = rootInActiveWindow ?: return false
-
-        // If already subscribed, succeed gracefully without unsubscribing
-        val alreadySubscribed = findNodeRecursive(root) { node ->
+        val alreadySubscribed = ScreenInspector.findNodeRecursive(root) { node ->
+            if (!node.isVisibleToUser) return@findNodeRecursive false
             val text = node.text?.toString()?.trim().orEmpty().lowercase()
             val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
             text == "subscribed" || desc.startsWith("subscribed to") || desc == "subscribed"
         }
         if (alreadySubscribed != null) return true
 
-        val subscribeNode = findNodeRecursive(root) { node ->
+        val subscribeNode = waitForNode(timeoutMs = 3_800L, scrollAfterMs = 1_200L) { node ->
+            if (!node.isVisibleToUser) return@waitForNode false
             val text = node.text?.toString()?.trim().orEmpty().lowercase()
             val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+            val id = node.viewIdResourceName.orEmpty().lowercase()
             (text == "subscribe" || text == "सदस्यता लें" ||
-                desc == "subscribe" || desc.startsWith("subscribe to")) &&
+                desc == "subscribe" || desc.startsWith("subscribe to") ||
+                (id.contains("subscribe_button") && !text.contains("subscribed"))) &&
                 !text.contains("subscribed")
         } ?: return false
 
-        return clickNodeOrParent(subscribeNode)
+        val tapped = smartTapNode(subscribeNode)
+        if (tapped) delay(600L)
+        return tapped
     }
 
     suspend fun selectYouTubeVideo(mode: String): Boolean {
@@ -190,51 +447,56 @@ class AssistantAccessibilityService : AccessibilityService() {
         val normalized = mode.uppercase()
 
         if (normalized == "SHORT") {
-            // 1. Tap Shorts tab chip on channel or search results if present
-            val shortsTab = findNodeRecursive(root) { node ->
+            val shortsTab = ScreenInspector.findNodeRecursive(root) { node ->
                 val text = node.text?.toString()?.trim().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                !node.isEditable && (text.equals("Shorts", ignoreCase = true) || desc.equals("Shorts", ignoreCase = true)) &&
-                    isClickableOrHasClickableParent(node)
+                node.isVisibleToUser && !node.isEditable &&
+                    (text.equals("Shorts", ignoreCase = true) || desc.equals("Shorts", ignoreCase = true)) &&
+                    ScreenInspector.isClickableOrHasClickableParent(node)
             }
             if (shortsTab != null) {
-                clickNodeOrParent(shortsTab)
-                delay(1000L)
+                smartTapNode(shortsTab)
+                delay(1_100L)
             }
 
-            val refreshed = rootInActiveWindow ?: root
-            val shortCard = findNodeRecursive(refreshed) { node ->
+            val shortCard = waitForNode(timeoutMs = 4_000L, scrollAfterMs = 1_300L) { node ->
+                if (!node.isVisibleToUser || node.isEditable) return@waitForNode false
                 val desc = node.contentDescription?.toString().orEmpty()
                 val text = node.text?.toString().orEmpty()
                 val id = node.viewIdResourceName.orEmpty().lowercase()
-                !node.isEditable && (
-                    id.contains("reel") ||
-                        id.contains("shorts") ||
-                        desc.contains("Shorts", ignoreCase = true) ||
-                        text.contains("#shorts", ignoreCase = true)
-                    ) && isClickableOrHasClickableParent(node)
+                (id.contains("reel") ||
+                    id.contains("shorts") ||
+                    desc.contains("Shorts", ignoreCase = true) ||
+                    desc.contains("short", ignoreCase = true) ||
+                    text.contains("#shorts", ignoreCase = true)) &&
+                    ScreenInspector.isClickableOrHasClickableParent(node)
             }
-            if (shortCard != null && clickNodeOrParent(shortCard)) return true
+            if (shortCard != null && smartTapNode(shortCard)) {
+                delay(1_400L)
+                refreshScreenSnapshot()
+                return true
+            }
         } else if (normalized == "LONG") {
-            val videosTab = findNodeRecursive(root) { node ->
+            val videosTab = ScreenInspector.findNodeRecursive(root) { node ->
                 val text = node.text?.toString()?.trim().orEmpty()
-                !node.isEditable && text.equals("Videos", ignoreCase = true) && isClickableOrHasClickableParent(node)
+                node.isVisibleToUser && !node.isEditable &&
+                    text.equals("Videos", ignoreCase = true) &&
+                    ScreenInspector.isClickableOrHasClickableParent(node)
             }
             if (videosTab != null) {
-                clickNodeOrParent(videosTab)
-                delay(1000L)
+                smartTapNode(videosTab)
+                delay(1_000L)
             }
         }
 
-        // General video card match (duration timestamp like "12:34" or video thumbnail/title)
-        val refreshed = rootInActiveWindow ?: root
-        val videoNode = findNodeRecursive(refreshed) { node ->
-            if (node.isEditable) return@findNodeRecursive false
+        val videoNode = waitForNode(timeoutMs = 4_200L, scrollAfterMs = 1_300L) { node ->
+            if (!node.isVisibleToUser || node.isEditable) return@waitForNode false
             val desc = node.contentDescription?.toString().orEmpty()
             val text = node.text?.toString().orEmpty()
             val id = node.viewIdResourceName.orEmpty().lowercase()
-            val looksLikeLongVideo = desc.contains("minutes", ignoreCase = true) ||
+            val looksLikeVideo = desc.contains("minutes", ignoreCase = true) ||
                 desc.contains("seconds", ignoreCase = true) ||
+                desc.contains("views", ignoreCase = true) ||
                 Regex("""\b\d{1,2}:\d{2}\b""").containsMatchIn(text) ||
                 id.contains("video_info") ||
                 id.contains("thumbnail")
@@ -242,137 +504,337 @@ class AssistantAccessibilityService : AccessibilityService() {
             if (normalized == "SHORT" && desc.contains("minutes", ignoreCase = true)) {
                 false
             } else {
-                looksLikeLongVideo && isClickableOrHasClickableParent(node)
+                looksLikeVideo && ScreenInspector.isClickableOrHasClickableParent(node)
             }
-        }
-        if (videoNode != null && clickNodeOrParent(videoNode)) return true
+        } ?: return false
 
-        scrollMainListForward(refreshed)
-        return false
+        val tapped = smartTapNode(videoNode)
+        if (tapped) delay(1_500L)
+        refreshScreenSnapshot()
+        return tapped
     }
 
-    fun tapLikeButton(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val likeNode = findNodeRecursive(root) { node ->
+    suspend fun tapLikeButton(): Boolean {
+        val likeNode = waitForNode(timeoutMs = 3_800L, scrollAfterMs = 1_200L) { node ->
+            if (!node.isVisibleToUser) return@waitForNode false
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
             val text = node.text?.toString()?.trim().orEmpty().lowercase()
             val isDislike = desc.contains("dislike") || id.contains("dislike")
             !isDislike && (
                 id.contains("like_button") ||
+                    id.contains("reel_like") ||
                     desc.contains("like this video") ||
+                    desc.contains("i like this") ||
                     desc == "like" ||
+                    desc.startsWith("like ") ||
                     text == "like"
-                ) && isClickableOrHasClickableParent(node)
+                ) && ScreenInspector.isClickableOrHasClickableParent(node)
         } ?: return false
 
-        return clickNodeOrParent(likeNode)
+        val tapped = smartTapNode(likeNode)
+        if (tapped) delay(500L)
+        return tapped
     }
 
     suspend fun postYouTubeComment(commentText: String): Boolean {
         var root = rootInActiveWindow ?: return false
+        var commentEdit = ScreenInspector.findEditableNode(root)
 
-        // Look for comment input box directly first
-        var commentEdit = findEditableNode(root)
         if (commentEdit == null) {
-            // Tap "Comments" section or "Add a comment..." button (Works on both Long videos & Shorts!)
-            val commentsTrigger = findNodeRecursive(root) { node ->
+            val commentsTrigger = waitForNode(timeoutMs = 4_200L, scrollAfterMs = 1_100L) { node ->
+                if (!node.isVisibleToUser || node.isEditable) return@waitForNode false
                 val text = node.text?.toString()?.trim().orEmpty().lowercase()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
                 val id = node.viewIdResourceName.orEmpty().lowercase()
                 (text.contains("add a comment") ||
-                    text.startsWith("comments") ||
+                    text == "comments" ||
+                    text.startsWith("comments ") ||
                     desc.contains("add a comment") ||
+                    desc.contains("view comments") ||
                     desc.contains("comments") ||
                     id.contains("comment_composer") ||
-                    id.contains("comments_entry")) && isClickableOrHasClickableParent(node)
-            }
+                    id.contains("comments_entry") ||
+                    id.contains("reel_comment")) &&
+                    ScreenInspector.isClickableOrHasClickableParent(node)
+            } ?: return false
 
-            if (commentsTrigger == null) {
-                scrollMainListForward(root)
-                return false
-            }
-
-            clickNodeOrParent(commentsTrigger)
+            smartTapNode(commentsTrigger)
             delay(950L)
             root = rootInActiveWindow ?: return false
 
-            commentEdit = findEditableNode(root)
+            commentEdit = ScreenInspector.findEditableNode(root)
             if (commentEdit == null) {
-                // Inside Comments bottom sheet, tap "Add a comment..." placeholder
-                val addPrompt = findNodeRecursive(root) { node ->
+                val addPrompt = waitForNode(timeoutMs = 2_400L, scrollAfterMs = 2_400L) { node ->
+                    if (!node.isVisibleToUser) return@waitForNode false
                     val text = node.text?.toString()?.lowercase().orEmpty()
                     val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
                     (text.contains("add a comment") || desc.contains("add a comment")) &&
-                        isClickableOrHasClickableParent(node)
+                        ScreenInspector.isClickableOrHasClickableParent(node)
                 }
                 if (addPrompt != null) {
-                    clickNodeOrParent(addPrompt)
-                    delay(750L)
+                    smartTapNode(addPrompt)
+                    waitForAnyEditableOrReady(timeoutMs = 2_200L)
                     root = rootInActiveWindow ?: return false
-                    commentEdit = findEditableNode(root)
+                    commentEdit = ScreenInspector.findEditableNode(root)
                 }
             }
         }
 
         val input = commentEdit ?: return false
-        input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        if (!setText(input, commentText)) return false
-        delay(450L)
+        smartTapNode(input)
+        delay(220L)
+        if (!ScreenInspector.setTextWithFallback(applicationContext, input, commentText)) return false
+        delay(500L)
 
-        val postRoot = rootInActiveWindow ?: root
-        val sendButton = findNodeRecursive(postRoot) { node ->
+        val sendButton = waitForNode(timeoutMs = 2_600L, scrollAfterMs = 2_600L) { node ->
+            if (!node.isVisibleToUser) return@waitForNode false
             val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+            val text = node.text?.toString()?.trim().orEmpty().lowercase()
             val id = node.viewIdResourceName.orEmpty().lowercase()
-            node.isClickable && node.isEnabled && (
+            node.isEnabled && ScreenInspector.isClickableOrHasClickableParent(node) && (
                 desc == "send" ||
                     desc == "comment" ||
                     desc.contains("post comment") ||
-                    id.contains("send_button")
+                    text == "send" ||
+                    id.contains("send_button") ||
+                    id.contains("comment_send")
                 )
         } ?: return false
 
-        return clickNodeOrParent(sendButton)
+        val tapped = smartTapNode(sendButton)
+        if (tapped) delay(600L)
+        return tapped
     }
 
     // ------------------------------------------------------------------------
-    // WhatsApp Messaging & Auto-Reply Dispatch
+    // WhatsApp Messaging, Contact Opening, Media Send & Calls
     // ------------------------------------------------------------------------
 
-    suspend fun sendWhatsAppMessageToContact(contactName: String, messageText: String): Boolean {
+    suspend fun openWhatsAppContactChat(contactName: String): Boolean {
+        val cleanContact = contactName.trim()
+        if (cleanContact.isBlank()) return false
+        val contactTokens = cleanContact.lowercase().split(" ").filter { it.length >= 2 }
+
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg !in Constants.WHATSAPP_PACKAGES) return false
 
-        // If already inside target chat, just enter & send
-        val headerMatch = findNodeRecursive(root) { node ->
+        // Already inside matching chat?
+        val headerMatch = ScreenInspector.findNodeRecursive(root) { node ->
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val text = node.text?.toString().orEmpty()
-            id.contains("conversation_contact_name") && text.contains(contactName, ignoreCase = true)
+            (id.contains("conversation_contact_name") || id.contains("toolbar_title")) &&
+                matchesContactName(text, cleanContact, contactTokens)
+        }
+        if (headerMatch != null) return true
+
+        // If already inside another chat, press Back to reach Chats list first
+        if (findWhatsAppInputNode(root, pkg) != null) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(650L)
         }
 
-        if (headerMatch == null) {
-            if (!performSearchInActiveApp(contactName)) return false
-            delay(1000L)
-            val searchRoot = rootInActiveWindow ?: return false
-            val contactRow = findNodeRecursive(searchRoot) { node ->
-                !node.isEditable &&
-                    node.text?.toString()?.contains(contactName, ignoreCase = true) == true &&
-                    isClickableOrHasClickableParent(node)
-            } ?: return false
-            if (!clickNodeOrParent(contactRow)) return false
-            delay(900L)
+        // Check if contact is already visible on home Chats list before searching
+        val refreshedHome = rootInActiveWindow ?: root
+        val directRow = findMatchingWhatsAppRow(refreshedHome, cleanContact, contactTokens)
+        if (directRow != null && smartTapNode(directRow)) {
+            if (waitForWhatsAppChatOpen(pkg)) return true
         }
 
+        if (!performSearchInActiveApp(cleanContact)) return false
+        delay(950L)
+
+        val contactRow = waitForNode(timeoutMs = 4_000L, scrollAfterMs = 1_500L) { node ->
+            if (!node.isVisibleToUser || node.isEditable) return@waitForNode false
+            val text = node.text?.toString().orEmpty()
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val isRow = id.contains("contact_name") || id.contains("row") ||
+                ScreenInspector.isClickableOrHasClickableParent(node)
+            isRow && matchesContactName(text, cleanContact, contactTokens)
+        } ?: return false
+
+        if (!smartTapNode(contactRow)) return false
+        return waitForWhatsAppChatOpen(pkg)
+    }
+
+    private fun findMatchingWhatsAppRow(
+        root: AccessibilityNodeInfo,
+        fullContact: String,
+        tokens: List<String>
+    ): AccessibilityNodeInfo? {
+        return ScreenInspector.findNodeRecursive(root) { node ->
+            if (!node.isVisibleToUser || node.isEditable) return@findNodeRecursive false
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val text = node.text?.toString().orEmpty()
+            (id.contains("conversations_row_contact_name") || id.contains("contact_name")) &&
+                matchesContactName(text, fullContact, tokens)
+        }
+    }
+
+    private fun matchesContactName(
+        candidateText: String,
+        fullContact: String,
+        tokens: List<String>
+    ): Boolean {
+        val text = candidateText.trim()
+        if (text.isBlank()) return false
+        if (text.contains(fullContact, ignoreCase = true)) return true
+        return tokens.isNotEmpty() && tokens.all { token -> text.contains(token, ignoreCase = true) }
+    }
+
+    private suspend fun waitForWhatsAppChatOpen(pkg: String): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < 4_500L) {
+            val root = rootInActiveWindow
+            if (root != null && findWhatsAppInputNode(root, pkg) != null) {
+                refreshScreenSnapshot()
+                return true
+            }
+            delay(200L)
+        }
+        return false
+    }
+
+    suspend fun sendWhatsAppMessageToContact(contactName: String, messageText: String): Boolean {
+        if (!openWhatsAppContactChat(contactName)) return false
         val chatRoot = rootInActiveWindow ?: return false
+        val pkg = chatRoot.packageName?.toString().orEmpty()
         val inputNode = findWhatsAppInputNode(chatRoot, pkg) ?: return false
-        if (!setText(inputNode, messageText)) return false
-        delay(300L)
+        if (!ScreenInspector.setTextWithFallback(applicationContext, inputNode, messageText)) return false
+        delay(320L)
 
         val refreshed = rootInActiveWindow ?: chatRoot
         val sendBtn = findWhatsAppSendButton(refreshed, pkg) ?: return false
-        return sendBtn.isEnabled && clickNodeOrParent(sendBtn)
+        val clicked = sendBtn.isEnabled && smartTapNode(sendBtn)
+        if (clicked) delay(400L)
+        return clicked
     }
+
+    suspend fun sendWhatsAppMediaToContact(
+        contactName: String,
+        mediaType: String,
+        caption: String
+    ): Boolean {
+        if (!openWhatsAppContactChat(contactName)) return false
+        val chatRoot = rootInActiveWindow ?: return false
+        val pkg = chatRoot.packageName?.toString().orEmpty()
+
+        // Tap Attach clip button or Camera button inside chat
+        val attachBtn = ScreenInspector.findNodeRecursive(chatRoot) { node ->
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            node.isVisibleToUser && ScreenInspector.isClickableOrHasClickableParent(node) && (
+                id.contains("input_attach_button") ||
+                    desc == "attach" ||
+                    desc.contains("attach")
+                )
+        } ?: return false
+
+        if (!smartTapNode(attachBtn)) return false
+        delay(750L)
+
+        // Tap Gallery inside WhatsApp attach sheet
+        val galleryOption = waitForNode(timeoutMs = 3_000L, scrollAfterMs = 2_800L) { node ->
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            node.isVisibleToUser && (text == "gallery" || desc == "gallery" || text.contains("photos")) &&
+                ScreenInspector.isClickableOrHasClickableParent(node)
+        } ?: return false
+
+        if (!smartTapNode(galleryOption)) return false
+        delay(1_100L)
+
+        // Filter to Videos tab if user asked for video and tab exists
+        if (mediaType.equals("VIDEO", ignoreCase = true)) {
+            val videosTab = ScreenInspector.findNodeRecursive(rootInActiveWindow) { node ->
+                val text = node.text?.toString()?.lowercase().orEmpty()
+                node.isVisibleToUser && (text == "videos" || text == "video") &&
+                    ScreenInspector.isClickableOrHasClickableParent(node)
+            }
+            if (videosTab != null) {
+                smartTapNode(videosTab)
+                delay(700L)
+            }
+        }
+
+        // Tap most recent media thumbnail item in Gallery
+        val mediaItem = waitForNode(timeoutMs = 3_500L, scrollAfterMs = 3_000L) { node ->
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            node.isVisibleToUser && ScreenInspector.isClickableOrHasClickableParent(node) && (
+                id.contains("thumbnail") ||
+                    id.contains("media") ||
+                    desc.contains("photo") ||
+                    desc.contains("video")
+                )
+        } ?: return false
+
+        if (!smartTapNode(mediaItem)) return false
+        delay(1_100L)
+
+        val previewRoot = rootInActiveWindow ?: return false
+        if (caption.isNotBlank()) {
+            val captionEdit = ScreenInspector.findEditableNode(previewRoot)
+            if (captionEdit != null) {
+                ScreenInspector.setTextWithFallback(applicationContext, captionEdit, caption)
+                delay(250L)
+            }
+        }
+
+        val sendMediaBtn = waitForNode(timeoutMs = 3_000L, scrollAfterMs = 2_800L) { node ->
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            node.isVisibleToUser && node.isEnabled && ScreenInspector.isClickableOrHasClickableParent(node) && (
+                id.contains("send") || desc == "send"
+                )
+        } ?: return false
+
+        return smartTapNode(sendMediaBtn)
+    }
+
+    suspend fun triggerCallInActiveApp(contactName: String, isVideoCall: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+
+        if (pkg in Constants.WHATSAPP_PACKAGES && contactName.isNotBlank()) {
+            if (!openWhatsAppContactChat(contactName)) return false
+            delay(400L)
+        }
+
+        val callNode = waitForNode(timeoutMs = 3_500L, scrollAfterMs = 3_200L) { node ->
+            if (!node.isVisibleToUser) return@waitForNode false
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            val matchesType = if (isVideoCall) {
+                id.contains("video_call") || desc.contains("video call") || text.contains("video call")
+            } else {
+                id.contains("voice_call") || id.contains("audio_call") ||
+                    desc.contains("voice call") || desc.contains("audio call") ||
+                    desc == "call" || text == "call"
+            }
+            matchesType && ScreenInspector.isClickableOrHasClickableParent(node)
+        } ?: return false
+
+        if (!smartTapNode(callNode)) return false
+        delay(750L)
+
+        // Handle confirmation dialog ("Start voice/video call?" -> "Call")
+        val confirmBtn = ScreenInspector.findNodeRecursive(rootInActiveWindow) { node ->
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            node.isVisibleToUser && (text == "call" || text == "start call") &&
+                ScreenInspector.isClickableOrHasClickableParent(node)
+        }
+        if (confirmBtn != null) {
+            smartTapNode(confirmBtn)
+        }
+        return true
+    }
+
+    // ------------------------------------------------------------------------
+    // WhatsApp Ongoing Auto-Reply Loop Dispatch
+    // ------------------------------------------------------------------------
 
     private fun tryDispatchPendingWhatsAppReply() {
         val pending = AssistantRuntimeHub.pendingReply.value ?: return
@@ -382,7 +844,7 @@ class AssistantAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (System.currentTimeMillis() - pending.createdAtMs > 20_000L) {
+        if (System.currentTimeMillis() - pending.createdAtMs > 25_000L) {
             AssistantRuntimeHub.consumePendingReply(pending.id)
             return
         }
@@ -407,7 +869,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         pending: PendingWhatsAppReply
     ) {
         val inputNode = findWhatsAppInputNode(root, packageName) ?: return
-        if (!setText(inputNode, pending.replyText)) {
+        if (!ScreenInspector.setTextWithFallback(applicationContext, inputNode, pending.replyText)) {
             AssistantRuntimeHub.addLog(
                 LogLevel.WARNING,
                 "WhatsApp Input Busy",
@@ -416,7 +878,7 @@ class AssistantAccessibilityService : AccessibilityService() {
             return
         }
 
-        delay(260L)
+        delay(280L)
         if (!SecureConfigRepository.getInstance(applicationContext).currentConfig.autoReplyEnabled) {
             AssistantRuntimeHub.consumePendingReply(pending.id)
             return
@@ -424,7 +886,7 @@ class AssistantAccessibilityService : AccessibilityService() {
 
         val refreshedRoot = rootInActiveWindow ?: root
         val sendButton = findWhatsAppSendButton(refreshedRoot, packageName)
-        if (sendButton != null && sendButton.isEnabled && clickNodeOrParent(sendButton)) {
+        if (sendButton != null && sendButton.isEnabled && smartTapNode(sendButton)) {
             AssistantRuntimeHub.consumePendingReply(pending.id)
             AssistantRuntimeHub.addLog(
                 LogLevel.SUCCESS,
@@ -440,15 +902,12 @@ class AssistantAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Node Search & Action Utilities
-    // ------------------------------------------------------------------------
-
     private fun findSearchEditText(root: AccessibilityNodeInfo, pkg: String): AccessibilityNodeInfo? {
         val knownIds = listOf(
             "$pkg:id/search_edit_text",
             "$pkg:id/search_src_text",
-            "$pkg:id/search_bar_text"
+            "$pkg:id/search_bar_text",
+            "$pkg:id/url_bar"
         )
         for (id in knownIds) {
             val found = root.findAccessibilityNodeInfosByViewId(id)
@@ -456,7 +915,7 @@ class AssistantAccessibilityService : AccessibilityService() {
                 return found.firstOrNull { it.isEditable } ?: found.first()
             }
         }
-        return findEditableNode(root)
+        return ScreenInspector.findEditableNode(root)
     }
 
     private fun findWhatsAppInputNode(root: AccessibilityNodeInfo, pkg: String): AccessibilityNodeInfo? {
@@ -464,7 +923,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         if (!byId.isNullOrEmpty()) {
             return byId.firstOrNull { it.isEditable } ?: byId.first()
         }
-        return findEditableNode(root)
+        return ScreenInspector.findEditableNode(root)
     }
 
     private fun findWhatsAppSendButton(root: AccessibilityNodeInfo, pkg: String): AccessibilityNodeInfo? {
@@ -472,73 +931,13 @@ class AssistantAccessibilityService : AccessibilityService() {
         if (!byId.isNullOrEmpty()) {
             return byId.firstOrNull { it.isClickable } ?: byId.first()
         }
-        return findNodeRecursive(root) { node ->
+        return ScreenInspector.findNodeRecursive(root) { node ->
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            node.isClickable && (
+            ScreenInspector.isClickableOrHasClickableParent(node) && (
                 desc.equals("Send", ignoreCase = true) ||
                     desc.equals("भेजें", ignoreCase = true)
                 )
         }
-    }
-
-    private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        return findNodeRecursive(root) { node ->
-            node.isEditable && node.className?.toString() == "android.widget.EditText"
-        }
-    }
-
-    private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun scrollMainListForward(root: AccessibilityNodeInfo): Boolean {
-        val scrollable = findNodeRecursive(root) { it.isScrollable } ?: return false
-        return scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-    }
-
-    private fun isParentClickable(node: AccessibilityNodeInfo): Boolean {
-        var current = node.parent
-        var depth = 0
-        while (current != null && depth < 4) {
-            if (current.isClickable) return true
-            current = current.parent
-            depth++
-        }
-        return false
-    }
-
-    private fun isClickableOrHasClickableParent(node: AccessibilityNodeInfo): Boolean {
-        return node.isClickable || isParentClickable(node)
-    }
-
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
-        var current: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (current != null && depth < 5) {
-            if (current.isClickable) {
-                return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            current = current.parent
-            depth++
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
-
-    private fun findNodeRecursive(
-        node: AccessibilityNodeInfo?,
-        predicate: (AccessibilityNodeInfo) -> Boolean
-    ): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (predicate(node)) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val match = findNodeRecursive(child, predicate)
-            if (match != null) return match
-        }
-        return null
     }
 
     companion object {

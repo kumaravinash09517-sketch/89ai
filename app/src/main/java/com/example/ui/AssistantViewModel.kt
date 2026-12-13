@@ -7,8 +7,10 @@ import com.example.automation.MultiStepExecutor
 import com.example.data.ActivityLogEntry
 import com.example.data.AssistantConfig
 import com.example.data.AssistantRuntimeHub
+import com.example.data.ConversationMessage
 import com.example.data.LogLevel
 import com.example.data.PlannedStep
+import com.example.data.ScreenSnapshot
 import com.example.data.SecureConfigRepository
 import com.example.data.ServiceRuntimeStatus
 import com.example.network.GeminiDirectClient
@@ -44,8 +46,18 @@ data class DashboardUiState(
     val serviceStatus: ServiceRuntimeStatus = ServiceRuntimeStatus(),
     val stepQueue: List<PlannedStep> = emptyList(),
     val logs: List<ActivityLogEntry> = emptyList(),
+    val screenSnapshot: ScreenSnapshot = ScreenSnapshot(),
+    val conversation: List<ConversationMessage> = emptyList(),
     val modelDiscoveryState: ModelDiscoveryState = ModelDiscoveryState.Idle,
     val feedbackMessage: String? = null
+)
+
+private data class RuntimeFeeds(
+    val status: ServiceRuntimeStatus,
+    val steps: List<PlannedStep>,
+    val logs: List<ActivityLogEntry>,
+    val screen: ScreenSnapshot,
+    val conversation: List<ConversationMessage>
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,19 +91,29 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         Triple(form, discovery, feedback)
     }
 
-    val uiState: StateFlow<DashboardUiState> = combine(
-        configRepository.configFlow,
+    private val runtimeFeedsFlow = combine(
         AssistantRuntimeHub.serviceStatus,
         AssistantRuntimeHub.stepQueue,
         AssistantRuntimeHub.logs,
+        AssistantRuntimeHub.screenSnapshot,
+        AssistantRuntimeHub.conversation
+    ) { status, steps, logs, screen, convo ->
+        RuntimeFeeds(status, steps, logs, screen, convo)
+    }
+
+    val uiState: StateFlow<DashboardUiState> = combine(
+        configRepository.configFlow,
+        runtimeFeedsFlow,
         auxFlow
-    ) { saved, status, steps, logs, aux ->
+    ) { saved, feeds, aux ->
         DashboardUiState(
             savedConfig = saved,
             form = aux.first,
-            serviceStatus = status,
-            stepQueue = steps,
-            logs = logs,
+            serviceStatus = feeds.status,
+            stepQueue = feeds.steps,
+            logs = feeds.logs,
+            screenSnapshot = feeds.screen,
+            conversation = feeds.conversation,
             modelDiscoveryState = aux.second,
             feedbackMessage = aux.third
         )
@@ -111,7 +133,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             AssistantRuntimeHub.addLog(
                 LogLevel.INFO,
                 "Assistant 89 Ready",
-                "Save your Gemini API Key, grant Setup permissions, and run voice or text multi-step commands."
+                "Screen-aware automation, error-11 voice recovery, and 3.x/4.x model fallback ready."
             )
         }
     }
@@ -147,6 +169,22 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         _form.value = _form.value.copy(whatsappPersonaInput = value)
     }
 
+    fun toggleContinuousVoiceMode() {
+        val next = !configRepository.currentConfig.continuousVoiceMode
+        configRepository.setContinuousVoiceMode(next)
+        _feedbackMessage.value = if (next) {
+            "Continuous hands-free voice mode ON"
+        } else {
+            "Continuous voice mode OFF"
+        }
+    }
+
+    fun toggleVoiceTts() {
+        val next = !configRepository.currentConfig.voiceTtsEnabled
+        configRepository.setVoiceTtsEnabled(next)
+        _feedbackMessage.value = if (next) "Spoken AI replies ON" else "Spoken AI replies muted"
+    }
+
     fun saveApiKeyAndDetectModels() {
         val cleanKey = _form.value.apiKeyInput.trim()
         if (cleanKey.isBlank()) {
@@ -175,7 +213,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     AssistantRuntimeHub.addLog(
                         LogLevel.SUCCESS,
                         "Models Detected (${models.size})",
-                        "Primary: $active • Auto-fallback active."
+                        "Primary: $active • 3.x/4.x auto-fallback active."
                     )
                     _feedbackMessage.value = "Key verified! Active model: $active"
                 }
@@ -202,7 +240,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     fun executeCommand(customCommand: String? = null) {
         val cmd = (customCommand ?: _form.value.commandInput).trim()
         if (cmd.isBlank()) {
-            _feedbackMessage.value = "Speak or type a multi-step command first."
+            _feedbackMessage.value = "Speak or type a question or multi-step command first."
             return
         }
         _form.value = _form.value.copy(commandInput = cmd)
@@ -211,7 +249,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun stopAll() {
         executor.stopAll()
-        _feedbackMessage.value = "Stopped active tasks and WhatsApp auto-reply."
+        _feedbackMessage.value = "Stopped active tasks, speech, and WhatsApp auto-reply."
     }
 
     fun toggleFloatingOverlay() {
@@ -289,8 +327,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearConversationHistory() {
         AssistantRuntimeHub.clearConversationHistory()
-        AssistantRuntimeHub.addLog(LogLevel.INFO, "Chat Context Reset", "Cleared WhatsApp conversation memory.")
-        _feedbackMessage.value = "WhatsApp chat context cleared."
+        AssistantRuntimeHub.clearAssistantConversation()
+        AssistantRuntimeHub.addLog(LogLevel.INFO, "Chat Context Reset", "Cleared WhatsApp and assistant dialog memory.")
+        _feedbackMessage.value = "Chat context cleared."
     }
 
     fun consumeFeedback() {

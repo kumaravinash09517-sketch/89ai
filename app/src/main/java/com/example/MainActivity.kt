@@ -100,7 +100,6 @@ fun Assistant89App(viewModel: AssistantViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(AssistantTab.CONSOLE) }
 
-    // Support system back gesture returning secondary tabs back to Console
     BackHandler(enabled = currentTab != AssistantTab.CONSOLE) {
         currentTab = AssistantTab.CONSOLE
     }
@@ -108,6 +107,7 @@ fun Assistant89App(viewModel: AssistantViewModel) {
     val voiceController = remember(context) {
         VoiceCommandController(
             context = context,
+            ownerId = "main_console",
             onListeningChanged = { viewModel.setVoiceListening(it) },
             onPartialResult = { viewModel.handleVoicePartial(it) },
             onFinalResult = { viewModel.handleVoiceFinal(it) },
@@ -119,6 +119,8 @@ fun Assistant89App(viewModel: AssistantViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionStates()
+            } else if (event == Lifecycle.Event.ON_PAUSE && uiState.form.isListeningVoice) {
+                voiceController.stopListening(deliverPartialIfAny = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -277,10 +279,15 @@ private fun TabContentContainer(
                         partialSpeechText = uiState.form.partialSpeechText,
                         isListeningVoice = uiState.form.isListeningVoice,
                         isExecutingSteps = uiState.serviceStatus.isExecutingSteps,
+                        continuousVoiceMode = uiState.savedConfig.continuousVoiceMode,
+                        voiceTtsEnabled = uiState.savedConfig.voiceTtsEnabled,
+                        conversation = uiState.conversation,
                         onCommandChanged = viewModel::onCommandInputChanged,
                         onExecuteClick = { viewModel.executeCommand() },
                         onStopClick = viewModel::stopAll,
                         onMicClick = onMicClick,
+                        onToggleContinuousVoice = viewModel::toggleContinuousVoiceMode,
+                        onToggleVoiceTts = viewModel::toggleVoiceTts,
                         onSampleSelected = { sample ->
                             viewModel.onCommandInputChanged(sample)
                         }
@@ -322,6 +329,7 @@ private fun TabContentContainer(
                 AssistantTab.LOGS -> {
                     StepExecutionAndLogSection(
                         overlayStatusText = uiState.serviceStatus.overlayStatusText,
+                        screenSnapshot = uiState.screenSnapshot,
                         steps = uiState.stepQueue,
                         logs = uiState.logs,
                         onClearLogs = viewModel::clearLogs,

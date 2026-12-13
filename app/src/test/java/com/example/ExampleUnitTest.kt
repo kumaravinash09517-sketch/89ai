@@ -18,6 +18,7 @@ class ExampleUnitTest {
     @Before
     fun resetHub() {
         AssistantRuntimeHub.clearConversationHistory()
+        AssistantRuntimeHub.clearAssistantConversation()
         AssistantRuntimeHub.setPlannedSteps(emptyList())
     }
 
@@ -72,11 +73,55 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `runtime hub tracks step status transitions and prevents whatsapp self echo`() {
+    fun `fallback planner parses whatsapp message media and calls accurately`() {
+        val msgSteps = planner.fallbackParse("Open WhatsApp and send hi to avinash Vishwakarma")
+        assertEquals(StepActionType.OPEN_APP, msgSteps[0].action)
+        assertEquals(StepActionType.SEND_WHATSAPP_MESSAGE, msgSteps[1].action)
+        assertTrue(msgSteps[1].target.contains("avinash Vishwakarma", ignoreCase = true))
+
+        val mediaSteps = planner.fallbackParse("Send photo to Avinash Vishwakarma on WhatsApp")
+        assertEquals(StepActionType.SEND_WHATSAPP_MEDIA, mediaSteps[1].action)
+        assertEquals("PHOTO", mediaSteps[1].payload)
+
+        val callSteps = planner.fallbackParse("Video call Avinash Vishwakarma on WhatsApp")
+        assertEquals(StepActionType.MAKE_CALL, callSteps[1].action)
+        assertEquals("WHATSAPP_VIDEO", callSteps[1].payload)
+    }
+
+    @Test
+    fun `fallback planner handles code creation chrome settings games and conversation`() {
+        val codeSteps = planner.fallbackParse("Create a Kotlin helper file MyHelper.kt")
+        assertEquals(StepActionType.CREATE_CODE_FILE, codeSteps.first().action)
+        assertEquals("MyHelper.kt", codeSteps.first().target)
+
+        val webSteps = planner.fallbackParse("Open Chrome and search weather today")
+        assertEquals(StepActionType.WEB_SEARCH, webSteps.first().action)
+
+        val settingsSteps = planner.fallbackParse("Open Wi-Fi settings")
+        assertEquals(StepActionType.OPEN_SETTINGS, settingsSteps.first().action)
+        assertEquals("WIFI", settingsSteps.first().target)
+
+        val gameSteps = planner.fallbackParse("Open Free Fire and tap Start")
+        assertEquals(StepActionType.OPEN_APP, gameSteps[0].action)
+        assertEquals(StepActionType.GAME_INTERACT, gameSteps[1].action)
+
+        val chatSteps = planner.fallbackParse("Explain how Kotlin StateFlow works")
+        assertEquals(StepActionType.ANSWER_CONVERSATION, chatSteps.first().action)
+    }
+
+    @Test
+    fun `runtime hub tracks step status transitions mic ownership and prevents whatsapp self echo`() {
         val steps = planner.fallbackParse("Open YouTube, subscribe")
         AssistantRuntimeHub.setPlannedSteps(steps)
         AssistantRuntimeHub.updateStepStatus(steps.first().id, StepStatus.DONE, "Opened")
         assertEquals(StepStatus.DONE, AssistantRuntimeHub.stepQueue.value.first().status)
+
+        var releasedMain = false
+        AssistantRuntimeHub.claimMicrophoneOwner("main_console") { releasedMain = true }
+        AssistantRuntimeHub.claimMicrophoneOwner("floating_overlay") { }
+        assertTrue(releasedMain)
+        assertEquals("floating_overlay", AssistantRuntimeHub.serviceStatus.value.activeMicOwner)
+        AssistantRuntimeHub.releaseMicrophoneOwner("floating_overlay", listening = false)
 
         val chatKey = "com.whatsapp::Rahul"
         assertTrue(AssistantRuntimeHub.shouldProcessIncomingMessage(chatKey, "Kahan ho?"))

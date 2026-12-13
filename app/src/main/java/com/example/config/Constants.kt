@@ -10,6 +10,8 @@ object Constants {
     const val KEY_AUTO_REPLY_ENABLED = "pref_auto_reply_enabled"
     const val KEY_WHATSAPP_TARGET_CONTACT = "pref_whatsapp_target_contact"
     const val KEY_CUSTOM_SYSTEM_PROMPT = "pref_custom_system_prompt"
+    const val KEY_CONTINUOUS_VOICE = "pref_continuous_voice"
+    const val KEY_VOICE_TTS_ENABLED = "pref_voice_tts_enabled"
 
     // Empty / Safe Defaults (3.x / 4.x current generation only)
     const val DEFAULT_EMPTY_VALUE = ""
@@ -41,16 +43,57 @@ object Constants {
     const val PACKAGE_YOUTUBE = "com.google.android.youtube"
     const val PACKAGE_WHATSAPP = "com.whatsapp"
     const val PACKAGE_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+    const val PACKAGE_INSTAGRAM = "com.instagram.android"
+    const val PACKAGE_FACEBOOK = "com.facebook.katana"
+    const val PACKAGE_MESSENGER = "com.facebook.orca"
+    const val PACKAGE_CHROME = "com.android.chrome"
+    const val PACKAGE_GOOGLE_APP = "com.google.android.googlequicksearchbox"
+    const val PACKAGE_PLAY_STORE = "com.android.vending"
+    const val PACKAGE_MAPS = "com.google.android.apps.maps"
+    const val PACKAGE_CALENDAR = "com.google.android.calendar"
+    const val PACKAGE_GITHUB = "com.github.android"
+    const val PACKAGE_TERMUX = "com.termux"
 
     val WHATSAPP_PACKAGES: Set<String> = setOf(
         PACKAGE_WHATSAPP,
         PACKAGE_WHATSAPP_BUSINESS
     )
 
-    // Safety & Memory Guardrails
+    val KNOWN_APP_PACKAGES: Map<String, List<String>> = mapOf(
+        "youtube" to listOf(PACKAGE_YOUTUBE),
+        "yt" to listOf(PACKAGE_YOUTUBE),
+        "whatsapp" to listOf(PACKAGE_WHATSAPP, PACKAGE_WHATSAPP_BUSINESS),
+        "whatsapp business" to listOf(PACKAGE_WHATSAPP_BUSINESS),
+        "instagram" to listOf(PACKAGE_INSTAGRAM),
+        "insta" to listOf(PACKAGE_INSTAGRAM),
+        "facebook" to listOf(PACKAGE_FACEBOOK),
+        "fb" to listOf(PACKAGE_FACEBOOK),
+        "messenger" to listOf(PACKAGE_MESSENGER),
+        "chrome" to listOf(PACKAGE_CHROME),
+        "browser" to listOf(PACKAGE_CHROME),
+        "google" to listOf(PACKAGE_GOOGLE_APP, PACKAGE_CHROME),
+        "play store" to listOf(PACKAGE_PLAY_STORE),
+        "playstore" to listOf(PACKAGE_PLAY_STORE),
+        "maps" to listOf(PACKAGE_MAPS),
+        "google maps" to listOf(PACKAGE_MAPS),
+        "calendar" to listOf(PACKAGE_CALENDAR, "com.android.calendar"),
+        "github" to listOf(PACKAGE_GITHUB),
+        "termux" to listOf(PACKAGE_TERMUX),
+        "free fire" to listOf("com.dts.freefiremax", "com.dts.freefireth"),
+        "freefire" to listOf("com.dts.freefiremax", "com.dts.freefireth"),
+        "pubg" to listOf("com.pubg.imobile", "com.tencent.ig"),
+        "bgmi" to listOf("com.pubg.imobile"),
+        "ludo" to listOf("com.ludo.king"),
+        "ludo king" to listOf("com.ludo.king")
+    )
+
+    // Safety, Timing & Memory Guardrails
     const val MAX_HISTORY_TURNS_PER_CHAT = 12
-    const val MAX_ACTIVITY_LOGS = 100
+    const val MAX_ACTIVITY_LOGS = 140
+    const val MAX_CONVERSATION_ITEMS = 24
     const val SELF_ECHO_WINDOW_MS = 15_000L
     const val DUPLICATE_MESSAGE_WINDOW_MS = 6_000L
     const val REPLY_COOLDOWN_MS = 2_000L
+    const val APP_LOAD_WAIT_TIMEOUT_MS = 8_500L
+    const val UI_POLL_INTERVAL_MS = 220L
 }

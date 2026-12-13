@@ -96,8 +96,8 @@ data class GeminiResult(
 )
 
 /**
- * Direct on-device Google Gemini API client with live listModels discovery
- * and automatic model fallback across available Gemini models.
+ * Direct on-device Google Gemini API client with live listModels discovery,
+ * rapid 503/429/404 model fallback across 3.x/4.x models, and screen-aware Q&A/code generation.
  */
 class GeminiDirectClient {
 
@@ -111,9 +111,10 @@ class GeminiDirectClient {
     }
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .addInterceptor(logging)
         .build()
 
@@ -184,7 +185,7 @@ class GeminiDirectClient {
             .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
             .distinct()
 
-        var lastError: Throwable = IllegalStateException("No Gemini models available.")
+        var lastError: Throwable = IllegalStateException("No Gemini 3.x/4.x models available.")
         val systemContent = systemInstruction?.takeIf { it.isNotBlank() }?.let {
             GeminiContent(role = "user", parts = listOf(GeminiPart(text = it)))
         }
@@ -222,28 +223,83 @@ class GeminiDirectClient {
                     }
                     lastError = IllegalStateException("Model $model returned an empty response.")
                 } else {
-                    val errText = response.errorBody()?.string()?.take(220) ?: "HTTP $code"
+                    val errText = response.errorBody()?.string()?.take(180) ?: "HTTP $code"
                     lastError = IllegalStateException("[$model HTTP $code] $errText")
-                    // Stop immediately on invalid API key (401/403)
                     if (code == 401 || code == 403) {
                         return Result.failure(IllegalStateException("Invalid or unauthorized Gemini API Key (HTTP $code)."))
                     }
+                    val reasonLabel = when (code) {
+                        503 -> "overloaded (503)"
+                        429 -> "rate-limited (429)"
+                        404 -> "unavailable (404)"
+                        else -> "HTTP $code"
+                    }
                     AssistantRuntimeHub.addLog(
                         LogLevel.WARNING,
-                        "Model Fallback",
-                        "$model unavailable (HTTP $code), trying next model…"
+                        "Fast Model Fallback",
+                        "$model $reasonLabel, switching to next 3.x/4.x model…"
                     )
                 }
             } catch (t: Throwable) {
                 lastError = t
                 AssistantRuntimeHub.addLog(
                     LogLevel.WARNING,
-                    "Model Retry",
-                    "$model failed (${t.message?.take(60) ?: "network"}), trying fallback…"
+                    "Model Timeout/Retry",
+                    "$model failed (${t.message?.take(55) ?: "network"}), switching fast…"
                 )
             }
         }
         return Result.failure(lastError)
+    }
+
+    suspend fun generateConversationalReply(
+        apiKey: String,
+        candidateModels: List<String>,
+        userQuery: String,
+        screenSummary: String,
+        history: List<GeminiContent>
+    ): Result<GeminiResult> {
+        val systemPrompt = buildString {
+            append("You are Assistant 89 by Spontic, a fast, friendly, live screen-aware Android AI assistant. ")
+            append("Answer in the user's language (English, Hindi, or Hinglish) clearly and concisely in 1-4 sentences unless they asked for code or detailed steps. ")
+            append("Do not invent real-time weather/sensor values you cannot verify; if live web data is needed, give a clear helpful summary and note you can open Google/Chrome search if desired.")
+            if (screenSummary.isNotBlank()) {
+                append("\n\nCurrent device screen context:\n").append(screenSummary.take(1500))
+            }
+        }
+        val contents = history.takeLast(10) + GeminiContent(
+            role = "user",
+            parts = listOf(GeminiPart(text = userQuery))
+        )
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = systemPrompt,
+            contents = contents,
+            temperature = 0.6,
+            maxOutputTokens = 450
+        )
+    }
+
+    suspend fun generateCodeFileContent(
+        apiKey: String,
+        candidateModels: List<String>,
+        requestDescription: String,
+        fileName: String
+    ): Result<GeminiResult> {
+        val prompt = """
+            Generate complete, clean, production-ready code for file "$fileName".
+            Requirement: $requestDescription
+            Output ONLY the raw file content with no markdown fences.
+        """.trimIndent()
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = "You are a senior software engineer. Output clean runnable code only.",
+            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(text = prompt)))),
+            temperature = 0.2,
+            maxOutputTokens = 1400
+        )
     }
 
     suspend fun generateWhatsAppReply(

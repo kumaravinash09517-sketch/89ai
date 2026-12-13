@@ -1,10 +1,10 @@
 <resources>
     <string name="app_name">Assistant 89</string>
     <string name="brand_spontic">SPONTIC</string>
-    <string name="brand_tagline">Hands-Free Floating AI Agent</string>
+    <string name="brand_tagline">Screen-Aware Floating AI Agent</string>
     <string name="notification_service_label">Assistant 89 WhatsApp Listener</string>
     <string name="accessibility_service_label">Assistant 89 Automation Agent</string>
-    <string name="accessibility_service_description">Allows Assistant 89 to execute your spoken or typed multi-step commands across apps (YouTube, WhatsApp, and more) and send auto-replies hands-free.</string>
+    <string name="accessibility_service_description">Allows Assistant 89 to inspect screen context, wait for apps to load, and execute your spoken or typed multi-step commands hands-free.</string>
 
     <string name="status_active">Active</string>
     <string name="status_inactive">Inactive</string>
@@ -25,7 +25,7 @@
 
     <string name="btn_launch_overlay">Launch Floating Overlay</string>
     <string name="btn_hide_overlay">Hide Floating Overlay</string>
-    <string name="btn_run_command">Execute Steps</string>
+    <string name="btn_run_command">Run / Ask</string>
     <string name="btn_stop_all">Stop All</string>
     <string name="btn_start_autoreply">Start WhatsApp Loop</string>
     <string name="btn_stop_autoreply">Stop WhatsApp Loop</string>
@@ -33,20 +33,20 @@
     <string name="btn_discover_models">Detect Models</string>
     <string name="btn_clear_logs">Clear Logs</string>
     <string name="btn_clear_history">Reset Chats</string>
-    <string name="btn_voice_listening">Listening… pause when finished</string>
+    <string name="btn_voice_listening">Listening… speak naturally</string>
 
     <string name="label_gemini_api_key">Google Gemini API Key</string>
     <string name="hint_gemini_api_key">Paste your Gemini API key (AIza…)</string>
-    <string name="label_command_input">Voice or Text Multi-Step Command</string>
-    <string name="hint_command_input">e.g. Open YouTube, search AB Blogger, subscribe, play a short video, like and comment ok</string>
+    <string name="label_command_input">Voice, Question, or Multi-Step Command</string>
+    <string name="hint_command_input">e.g. Open WhatsApp and send hi to avinash Vishwakarma</string>
     <string name="label_target_contact">Target WhatsApp Contact (Optional)</string>
-    <string name="hint_target_contact">Leave blank for all incoming chats, or e.g. Rahul</string>
+    <string name="hint_target_contact">Leave blank for all incoming chats, or e.g. Avinash</string>
     <string name="label_system_persona">WhatsApp Reply Style &amp; Topic</string>
     <string name="hint_system_persona">e.g. Reply politely in sender language (Hindi/English)</string>
 
     <string name="overlay_channel_name">Assistant 89 Floating Overlay</string>
-    <string name="overlay_notification_title">Assistant 89 Overlay Active</string>
-    <string name="overlay_notification_text">Tap the floating bubble anywhere to speak or run tasks hands-free.</string>
+    <string name="overlay_notification_title">Assistant 89 Live Overlay Active</string>
+    <string name="overlay_notification_text">Tap the floating 89 orb anywhere for live screen-aware voice &amp; multi-step automation.</string>
 
     <string name="cd_spontic_logo">Spontic Assistant 89 emblem</string>
     <string name="cd_mic_button">Activate voice command microphone</string>

@@ -27,10 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
@@ -48,6 +51,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.config.Constants
+import com.example.data.ConversationMessage
 import com.example.ui.DashboardUiState
 import com.example.ui.ModelDiscoveryState
 import com.example.ui.theme.SponticCyan
@@ -95,7 +101,8 @@ fun SponticBrandHeader(
 ) {
     val isActive = uiState.serviceStatus.isExecutingSteps ||
         uiState.serviceStatus.overlayRunning ||
-        uiState.savedConfig.autoReplyEnabled
+        uiState.savedConfig.autoReplyEnabled ||
+        uiState.form.isListeningVoice
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulsePhase by infiniteTransition.animateFloat(
@@ -190,8 +197,8 @@ fun SponticBrandHeader(
                         modifier = Modifier.weight(1f)
                     )
                     HeaderMetricPill(
-                        label = "STEPS",
-                        value = if (uiState.stepQueue.isEmpty()) "Idle" else "${uiState.stepQueue.size} Queued",
+                        label = "SCREEN",
+                        value = uiState.screenSnapshot.appDisplayName.ifBlank { "Ready" },
                         accent = SponticCyan,
                         modifier = Modifier.weight(1f)
                     )
@@ -317,15 +324,15 @@ fun FloatingOverlayControlCard(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Live Floating Screen Overlay",
+                    text = "Live Screen-Aware Overlay",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = when {
                         !overlayPermissionGranted -> "Tap to grant Overlay permission & float over apps"
-                        overlayRunning -> "Bubble active over other apps • Tap it to speak or type"
-                        else -> "Float a live voice/text command bubble over any app"
+                        overlayRunning -> "89 orb live over apps • Sees screen context & answers voice"
+                        else -> "Float a live voice, screen-aware & task panel over any app"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -364,10 +371,15 @@ fun MultiStepCommandCard(
     partialSpeechText: String,
     isListeningVoice: Boolean,
     isExecutingSteps: Boolean,
+    continuousVoiceMode: Boolean,
+    voiceTtsEnabled: Boolean,
+    conversation: List<ConversationMessage>,
     onCommandChanged: (String) -> Unit,
     onExecuteClick: () -> Unit,
     onStopClick: () -> Unit,
     onMicClick: () -> Unit,
+    onToggleContinuousVoice: () -> Unit,
+    onToggleVoiceTts: () -> Unit,
     onSampleSelected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -382,7 +394,7 @@ fun MultiStepCommandCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Hands-Free Multi-Step Command",
+                text = "Conversational & Multi-Step Agent",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -405,6 +417,54 @@ fun MultiStepCommandCard(
                     cursorColor = SponticCyan
                 )
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = continuousVoiceMode,
+                    onClick = onToggleContinuousVoice,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("chip_continuous_voice"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Hearing,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(if (continuousVoiceMode) "Auto-Listen: ON" else "Auto-Listen: OFF") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StatusEmeraldBg,
+                        selectedLabelColor = StatusEmerald,
+                        selectedLeadingIconColor = StatusEmerald
+                    )
+                )
+                FilterChip(
+                    selected = voiceTtsEnabled,
+                    onClick = onToggleVoiceTts,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("chip_voice_tts"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (voiceTtsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(if (voiceTtsEnabled) "Voice Reply: ON" else "Voice Reply: Muted") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = SponticCyan,
+                        selectedLeadingIconColor = SponticCyan
+                    )
+                )
+            }
 
             if (isListeningVoice || partialSpeechText.isNotBlank()) {
                 Surface(
@@ -509,6 +569,34 @@ fun MultiStepCommandCard(
                 }
             }
 
+            if (conversation.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, SponticCyan.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Assistant 89 Reply",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SponticCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        conversation.takeLast(3).forEach { msg ->
+                            Text(
+                                text = if (msg.isUser) "You: ${msg.text}" else "89 (${msg.modelTag}): ${msg.text}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (msg.isUser) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFD1FAE5)
+                            )
+                        }
+                    }
+                }
+            }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -521,9 +609,27 @@ fun MultiStepCommandCard(
                 )
                 AssistChip(
                     onClick = {
-                        onSampleSelected("Open YouTube, search AB Blogger, play a long video, like and comment a short comedy joke")
+                        onSampleSelected("Open WhatsApp and send hi to avinash Vishwakarma")
                     },
-                    label = { Text("Long Video + Comedy Comment") }
+                    label = { Text("WhatsApp Msg Avinash") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Voice call Avinash Vishwakarma on WhatsApp")
+                    },
+                    label = { Text("WhatsApp Call") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Create a Kotlin helper file AssistantHelper.kt")
+                    },
+                    label = { Text("Create Code File") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Open Chrome and search weather today")
+                    },
+                    label = { Text("Chrome Search") }
                 )
                 AssistChip(
                     onClick = {
@@ -664,7 +770,7 @@ fun GeminiDirectConfigCard(
 
             val modelsToShow = discoveredModels.ifEmpty { Constants.FALLBACK_MODEL_PRIORITY }.take(6)
             Text(
-                text = "Auto-Fallback Chain (tap to prioritize):",
+                text = "Auto-Fallback 3.x / 4.x Chain (tap to prioritize):",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

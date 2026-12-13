@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="assistant89_code"
+        path="Assistant89Code/" />
+    <files-path
+        name="internal_code"
+        path="Assistant89Code/" />
+</paths>

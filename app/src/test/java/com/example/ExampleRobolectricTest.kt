@@ -36,14 +36,18 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `secure config persists direct gemini key and discovered fallback models`() {
+    fun `secure config persists direct gemini key 3x models and continuous voice flags`() {
         val repo = SecureConfigRepository.getInstance(context)
 
         val initial = repo.currentConfig
         assertEquals("", initial.geminiApiKey)
         assertFalse(initial.isReadyForGemini)
+        assertFalse(initial.continuousVoiceMode)
+        assertTrue(initial.voiceTtsEnabled)
 
         repo.saveApiKey("AIzaTestDirectKey999")
+        repo.setContinuousVoiceMode(true)
+        repo.setVoiceTtsEnabled(false)
         val updated = repo.saveDiscoveredModels(
             models = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"),
             activeModel = "gemini-3.6-flash"
@@ -52,6 +56,8 @@ class ExampleRobolectricTest {
         assertEquals("AIzaTestDirectKey999", updated.geminiApiKey)
         assertEquals("gemini-3.6-flash", updated.activeModel)
         assertTrue(updated.isReadyForGemini)
+        assertTrue(updated.continuousVoiceMode)
+        assertFalse(updated.voiceTtsEnabled)
         assertTrue(updated.orderedCandidateModels().contains("gemini-3.5-flash-lite"))
         assertFalse(updated.orderedCandidateModels().contains("gemini-2.5-flash"))
         assertTrue(updated.orderedCandidateModels().all { Constants.isModernGeminiModel(it) })

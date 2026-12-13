@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -52,6 +53,7 @@ import com.example.R
 import com.example.data.ActivityLogEntry
 import com.example.data.LogLevel
 import com.example.data.PlannedStep
+import com.example.data.ScreenSnapshot
 import com.example.data.ServiceRuntimeStatus
 import com.example.data.StepStatus
 import com.example.ui.theme.SponticCyan
@@ -93,7 +95,7 @@ fun PermissionsSetupSection(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Enable these Android permissions so Assistant 89 can display its floating overlay, hear full voice commands, and execute UI steps hands-free.",
+                    text = "Enable these Android permissions so Assistant 89 can display its floating overlay, inspect active screens, recover voice input automatically, and execute UI steps hands-free.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -101,7 +103,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.Layers,
                     title = stringResource(R.string.btn_open_overlay_settings),
-                    description = "Required to float the Assistant 89 bubble & panel over YouTube, WhatsApp, and other apps.",
+                    description = "Required to float the live 89 orb & conversational panel over YouTube, WhatsApp, games, and other apps.",
                     isGranted = status.overlayPermissionGranted,
                     actionLabel = if (status.overlayPermissionGranted) "Granted" else "Open Settings",
                     testTag = "btn_setup_overlay",
@@ -111,7 +113,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.AccessibilityNew,
                     title = stringResource(R.string.btn_open_accessibility),
-                    description = "Required to search, open channels, tap Subscribe, Like, post comments, and send WhatsApp replies.",
+                    description = "Required to wait for app load, inspect UI trees, tap with gesture fallback, subscribe/like/comment on YouTube, and automate WhatsApp.",
                     isGranted = status.accessibilityConnected,
                     actionLabel = if (status.accessibilityConnected) "Active" else "Open Settings",
                     testTag = "btn_setup_accessibility",
@@ -121,7 +123,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.NotificationsActive,
                     title = stringResource(R.string.btn_open_notification),
-                    description = "Required to read incoming WhatsApp & WhatsApp Business messages for auto-reply loops.",
+                    description = "Required to read incoming WhatsApp & WhatsApp Business messages for ongoing auto-reply loops.",
                     isGranted = status.notificationListenerConnected,
                     actionLabel = if (status.notificationListenerConnected) "Active" else "Open Settings",
                     testTag = "btn_setup_notification_listener",
@@ -131,7 +133,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.Mic,
                     title = stringResource(R.string.btn_grant_microphone),
-                    description = "Required for voice-to-text commands from the app and floating overlay.",
+                    description = "Required for continuous hands-free voice commands and two-way voice Q&A.",
                     isGranted = status.microphonePermissionGranted,
                     actionLabel = if (status.microphonePermissionGranted) "Granted" else "Grant Mic",
                     testTag = "btn_setup_mic",
@@ -142,7 +144,7 @@ fun PermissionsSetupSection(
                     PermissionSetupTile(
                         icon = Icons.Filled.Notifications,
                         title = stringResource(R.string.btn_grant_notifications),
-                        description = "Keeps the foreground Floating Overlay service notification visible reliably.",
+                        description = "Keeps the foreground Floating Overlay service notification reliable.",
                         isGranted = status.notificationPostPermissionGranted,
                         actionLabel = if (status.notificationPostPermissionGranted) "Granted" else "Allow",
                         testTag = "btn_setup_post_notifications",
@@ -230,6 +232,7 @@ private fun PermissionSetupTile(
 @Composable
 fun StepExecutionAndLogSection(
     overlayStatusText: String,
+    screenSnapshot: ScreenSnapshot,
     steps: List<PlannedStep>,
     logs: List<ActivityLogEntry>,
     onClearLogs: () -> Unit,
@@ -240,7 +243,7 @@ fun StepExecutionAndLogSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Live Multi-Step Execution Queue
+        // 1. Live Screen Context & Multi-Step Queue
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -252,7 +255,7 @@ fun StepExecutionAndLogSection(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Step-by-Step Execution Queue",
+                    text = "Screen-Aware Execution Queue",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -262,12 +265,32 @@ fun StepExecutionAndLogSection(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Overlay Status: $overlayStatusText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFD6D4FF),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Overlay Status: $overlayStatusText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFD6D4FF)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = SponticCyan,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = screenSnapshot.summaryText.lines().firstOrNull().orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SponticCyan
+                            )
+                        }
+                    }
                 }
 
                 if (steps.isEmpty()) {
@@ -342,13 +365,13 @@ fun StepExecutionAndLogSection(
 
                 if (logs.isEmpty()) {
                     Text(
-                        text = "Activity events, model fallbacks, and WhatsApp replies appear here.",
+                        text = "Wait states, retries, model fallbacks, and WhatsApp replies appear here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        logs.take(35).forEach { entry ->
+                        logs.take(45).forEach { entry ->
                             ActivityLogRow(entry = entry)
                         }
                     }
