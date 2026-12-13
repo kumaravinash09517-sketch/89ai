@@ -7,14 +7,18 @@ import com.example.automation.MultiStepExecutor
 import com.example.data.ActivityLogEntry
 import com.example.data.AssistantConfig
 import com.example.data.AssistantRuntimeHub
+import com.example.data.CapturedNotification
 import com.example.data.ConversationMessage
 import com.example.data.LogLevel
 import com.example.data.PlannedStep
 import com.example.data.ScreenSnapshot
 import com.example.data.SecureConfigRepository
 import com.example.data.ServiceRuntimeStatus
+import com.example.data.UserMemoryRepository
+import com.example.data.UserProfileMemory
 import com.example.network.GeminiDirectClient
 import com.example.service.OverlayService
+import com.example.service.ScreenProjectionConsentActivity
 import com.example.service.ServiceStatusHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -36,18 +40,25 @@ data class FormInputState(
     val commandInput: String = "",
     val whatsappTargetInput: String = "",
     val whatsappPersonaInput: String = "",
+    val memoryNameInput: String = "Avinash",
+    val memoryAddressInput: String = "Avinash sir",
+    val memoryLocationInput: String = "",
+    val memoryBioInput: String = "",
+    val newFactInput: String = "",
     val partialSpeechText: String = "",
     val isListeningVoice: Boolean = false
 )
 
 data class DashboardUiState(
     val savedConfig: AssistantConfig = AssistantConfig(),
+    val userMemory: UserProfileMemory = UserProfileMemory(),
     val form: FormInputState = FormInputState(),
     val serviceStatus: ServiceRuntimeStatus = ServiceRuntimeStatus(),
     val stepQueue: List<PlannedStep> = emptyList(),
     val logs: List<ActivityLogEntry> = emptyList(),
     val screenSnapshot: ScreenSnapshot = ScreenSnapshot(),
     val conversation: List<ConversationMessage> = emptyList(),
+    val capturedNotifications: List<CapturedNotification> = emptyList(),
     val modelDiscoveryState: ModelDiscoveryState = ModelDiscoveryState.Idle,
     val feedbackMessage: String? = null
 )
@@ -57,21 +68,33 @@ private data class RuntimeFeeds(
     val steps: List<PlannedStep>,
     val logs: List<ActivityLogEntry>,
     val screen: ScreenSnapshot,
-    val conversation: List<ConversationMessage>
+    val conversation: List<ConversationMessage>,
+    val notifications: List<CapturedNotification>
+)
+
+private data class PersistentFeeds(
+    val savedConfig: AssistantConfig,
+    val userMemory: UserProfileMemory
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
 
     private val configRepository = SecureConfigRepository.getInstance(application)
+    private val memoryRepository = UserMemoryRepository.getInstance(application)
     private val geminiClient = GeminiDirectClient()
     private val executor = MultiStepExecutor.getInstance(application)
 
     private val initialConfig = configRepository.currentConfig
+    private val initialMemory = memoryRepository.currentMemory
     private val _form = MutableStateFlow(
         FormInputState(
             apiKeyInput = initialConfig.geminiApiKey,
             whatsappTargetInput = initialConfig.whatsappTargetContact,
-            whatsappPersonaInput = initialConfig.customSystemPrompt
+            whatsappPersonaInput = initialConfig.customSystemPrompt,
+            memoryNameInput = initialMemory.userName,
+            memoryAddressInput = initialMemory.preferredAddress,
+            memoryLocationInput = initialMemory.locationContext,
+            memoryBioInput = initialMemory.bioNotes
         )
     )
     private val _modelDiscoveryState = MutableStateFlow<ModelDiscoveryState>(
@@ -91,29 +114,45 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         Triple(form, discovery, feedback)
     }
 
-    private val runtimeFeedsFlow = combine(
+    private val runtimeBaseFlow = combine(
         AssistantRuntimeHub.serviceStatus,
         AssistantRuntimeHub.stepQueue,
         AssistantRuntimeHub.logs,
         AssistantRuntimeHub.screenSnapshot,
         AssistantRuntimeHub.conversation
     ) { status, steps, logs, screen, convo ->
-        RuntimeFeeds(status, steps, logs, screen, convo)
+        RuntimeFeeds(status, steps, logs, screen, convo, emptyList())
+    }
+
+    private val runtimeFeedsFlow = combine(
+        runtimeBaseFlow,
+        AssistantRuntimeHub.capturedNotifications
+    ) { base, notifs ->
+        base.copy(notifications = notifs)
+    }
+
+    private val persistentFeedsFlow = combine(
+        configRepository.configFlow,
+        memoryRepository.memoryFlow
+    ) { cfg, mem ->
+        PersistentFeeds(cfg, mem)
     }
 
     val uiState: StateFlow<DashboardUiState> = combine(
-        configRepository.configFlow,
+        persistentFeedsFlow,
         runtimeFeedsFlow,
         auxFlow
-    ) { saved, feeds, aux ->
+    ) { persistent, feeds, aux ->
         DashboardUiState(
-            savedConfig = saved,
+            savedConfig = persistent.savedConfig,
+            userMemory = persistent.userMemory,
             form = aux.first,
             serviceStatus = feeds.status,
             stepQueue = feeds.steps,
             logs = feeds.logs,
             screenSnapshot = feeds.screen,
             conversation = feeds.conversation,
+            capturedNotifications = feeds.notifications,
             modelDiscoveryState = aux.second,
             feedbackMessage = aux.third
         )
@@ -122,6 +161,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DashboardUiState(
             savedConfig = initialConfig,
+            userMemory = initialMemory,
             form = _form.value,
             modelDiscoveryState = _modelDiscoveryState.value
         )
@@ -133,7 +173,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             AssistantRuntimeHub.addLog(
                 LogLevel.INFO,
                 "Assistant 89 Ready",
-                "Screen-aware automation, error-11 voice recovery, and 3.x/4.x model fallback ready."
+                "Welcome ${initialMemory.preferredAddress}. Full-screen vision, Notification Kundli, memory & 3.x/4.x fallback active."
             )
         }
     }
@@ -145,6 +185,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             notificationListenerConnected = ServiceStatusHelper.isNotificationListenerEnabled(ctx),
             overlayPermissionGranted = ServiceStatusHelper.isOverlayPermissionGranted(ctx),
             microphonePermissionGranted = ServiceStatusHelper.isMicrophonePermissionGranted(ctx),
+            contactsPermissionGranted = ServiceStatusHelper.isContactsPermissionGranted(ctx),
             notificationPostPermissionGranted = ServiceStatusHelper.isPostNotificationsGranted(ctx)
         )
     }
@@ -167,6 +208,74 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onWhatsAppPersonaChanged(value: String) {
         _form.value = _form.value.copy(whatsappPersonaInput = value)
+    }
+
+    fun onMemoryNameChanged(value: String) {
+        _form.value = _form.value.copy(memoryNameInput = value)
+    }
+
+    fun onMemoryAddressChanged(value: String) {
+        _form.value = _form.value.copy(memoryAddressInput = value)
+    }
+
+    fun onMemoryLocationChanged(value: String) {
+        _form.value = _form.value.copy(memoryLocationInput = value)
+    }
+
+    fun onMemoryBioChanged(value: String) {
+        _form.value = _form.value.copy(memoryBioInput = value)
+    }
+
+    fun onNewFactChanged(value: String) {
+        _form.value = _form.value.copy(newFactInput = value)
+    }
+
+    fun saveUserProfile() {
+        val f = _form.value
+        val updated = memoryRepository.updateProfile(
+            userName = f.memoryNameInput,
+            preferredAddress = f.memoryAddressInput,
+            locationContext = f.memoryLocationInput,
+            bioNotes = f.memoryBioInput
+        )
+        _form.value = f.copy(
+            memoryNameInput = updated.userName,
+            memoryAddressInput = updated.preferredAddress,
+            memoryLocationInput = updated.locationContext,
+            memoryBioInput = updated.bioNotes
+        )
+        AssistantRuntimeHub.addLog(
+            LogLevel.SUCCESS,
+            "User Memory Updated",
+            "Saved profile for ${updated.preferredAddress}."
+        )
+        _feedbackMessage.value = "Saved profile for ${updated.preferredAddress}."
+    }
+
+    fun addCustomMemoryFact() {
+        val fact = _form.value.newFactInput.trim()
+        if (fact.isBlank()) {
+            _feedbackMessage.value = "Type a fact or preference to remember first."
+            return
+        }
+        memoryRepository.rememberFact(fact)
+        _form.value = _form.value.copy(newFactInput = "")
+        AssistantRuntimeHub.addLog(LogLevel.INFO, "Memory Fact Saved", fact)
+        _feedbackMessage.value = "Remembered: $fact"
+    }
+
+    fun removeMemoryFact(index: Int) {
+        memoryRepository.removeFact(index)
+        _feedbackMessage.value = "Removed memory item."
+    }
+
+    fun requestScreenVisionCapture() {
+        ScreenProjectionConsentActivity.launch(getApplication())
+    }
+
+    fun clearCapturedNotifications() {
+        AssistantRuntimeHub.clearCapturedNotifications()
+        _feedbackMessage.value = "Cleared Notification Kundli log."
     }
 
     fun toggleContinuousVoiceMode() {

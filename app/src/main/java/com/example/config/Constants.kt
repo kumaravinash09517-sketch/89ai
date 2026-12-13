@@ -2,6 +2,7 @@ package com.example.config
 
 object Constants {
     const val PREFS_NAME = "assistant89_secure_prefs"
+    const val MEMORY_PREFS_NAME = "assistant89_user_memory_prefs"
 
     // SharedPreferences Keys (zero hardcoded API keys)
     const val KEY_GEMINI_API_KEY = "pref_gemini_api_key"
@@ -48,9 +49,13 @@ object Constants {
     const val PACKAGE_MESSENGER = "com.facebook.orca"
     const val PACKAGE_CHROME = "com.android.chrome"
     const val PACKAGE_GOOGLE_APP = "com.google.android.googlequicksearchbox"
+    const val PACKAGE_GEMINI_APP = "com.google.android.apps.bard"
     const val PACKAGE_PLAY_STORE = "com.android.vending"
     const val PACKAGE_MAPS = "com.google.android.apps.maps"
     const val PACKAGE_CALENDAR = "com.google.android.calendar"
+    const val PACKAGE_CONTACTS_GOOGLE = "com.google.android.contacts"
+    const val PACKAGE_FILES_GOOGLE = "com.google.android.apps.nbu.files"
+    const val PACKAGE_DOCUMENTS_UI = "com.android.documentsui"
     const val PACKAGE_GITHUB = "com.github.android"
     const val PACKAGE_TERMUX = "com.termux"
 
@@ -72,13 +77,20 @@ object Constants {
         "chrome" to listOf(PACKAGE_CHROME),
         "browser" to listOf(PACKAGE_CHROME),
         "google" to listOf(PACKAGE_GOOGLE_APP, PACKAGE_CHROME),
+        "gemini" to listOf(PACKAGE_GEMINI_APP, PACKAGE_GOOGLE_APP),
         "play store" to listOf(PACKAGE_PLAY_STORE),
         "playstore" to listOf(PACKAGE_PLAY_STORE),
         "maps" to listOf(PACKAGE_MAPS),
         "google maps" to listOf(PACKAGE_MAPS),
         "calendar" to listOf(PACKAGE_CALENDAR, "com.android.calendar"),
+        "contacts" to listOf(PACKAGE_CONTACTS_GOOGLE, "com.android.contacts"),
+        "files" to listOf(PACKAGE_FILES_GOOGLE, "com.google.android.documentsui", PACKAGE_DOCUMENTS_UI),
+        "file manager" to listOf(PACKAGE_FILES_GOOGLE, "com.google.android.documentsui", PACKAGE_DOCUMENTS_UI),
         "github" to listOf(PACKAGE_GITHUB),
         "termux" to listOf(PACKAGE_TERMUX),
+        "android code studio" to listOf("com.aide.ui", "io.spck", "com.rhmsoft.code", PACKAGE_TERMUX),
+        "code studio" to listOf("com.aide.ui", "io.spck", "com.rhmsoft.code", PACKAGE_TERMUX),
+        "aide" to listOf("com.aide.ui"),
         "free fire" to listOf("com.dts.freefiremax", "com.dts.freefireth"),
         "freefire" to listOf("com.dts.freefiremax", "com.dts.freefireth"),
         "pubg" to listOf("com.pubg.imobile", "com.tencent.ig"),
@@ -89,8 +101,9 @@ object Constants {
 
     // Safety, Timing & Memory Guardrails
     const val MAX_HISTORY_TURNS_PER_CHAT = 12
-    const val MAX_ACTIVITY_LOGS = 140
-    const val MAX_CONVERSATION_ITEMS = 24
+    const val MAX_ACTIVITY_LOGS = 160
+    const val MAX_CAPTURED_NOTIFICATIONS = 120
+    const val MAX_CONVERSATION_ITEMS = 30
     const val SELF_ECHO_WINDOW_MS = 15_000L
     const val DUPLICATE_MESSAGE_WINDOW_MS = 6_000L
     const val REPLY_COOLDOWN_MS = 2_000L

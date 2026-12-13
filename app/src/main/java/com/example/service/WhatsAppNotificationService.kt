@@ -7,15 +7,25 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.config.Constants
 import com.example.data.AssistantRuntimeHub
+import com.example.data.CapturedNotification
 import com.example.data.LogLevel
 import com.example.data.SecureConfigRepository
+import com.example.data.UserMemoryRepository
 import com.example.network.GeminiDirectClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+/**
+ * Universal Notification Inspector ("Kundli") + WhatsApp Auto-Reply Loop Listener.
+ * Captures rich notification details across Phone Calls, SMS, WhatsApp, Instagram, Facebook,
+ * YouTube, and other apps while keeping the hands-free WhatsApp AI reply loop running cleanly.
+ */
 class WhatsAppNotificationService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -26,8 +36,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
         AssistantRuntimeHub.updateNotificationListenerStatus(true)
         AssistantRuntimeHub.addLog(
             LogLevel.INFO,
-            "Notification Listener Connected",
-            "Monitoring WhatsApp & WhatsApp Business incoming messages."
+            "Notification Inspector Connected",
+            "Capturing full notification details & monitoring WhatsApp auto-replies."
         )
     }
 
@@ -37,7 +47,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         AssistantRuntimeHub.addLog(
             LogLevel.WARNING,
             "Notification Listener Disconnected",
-            "Re-enable Notification Access in Setup if WhatsApp events stop."
+            "Re-enable Notification Access in Setup if notifications stop updating."
         )
     }
 
@@ -49,12 +59,18 @@ class WhatsAppNotificationService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val packageName = sbn.packageName ?: return
-        if (packageName !in Constants.WHATSAPP_PACKAGES) return
+        if (packageName == applicationContext.packageName) return
 
         val notification = sbn.notification ?: return
         val flags = notification.flags
-        if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        // Capture universal notification details for all apps (calls, SMS, social, WhatsApp, YouTube, etc.)
+        recordUniversalNotification(packageName, notification, sbn.postTime)
+
+        // Skip ongoing foreground banners for auto-reply logic
+        if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if (packageName !in Constants.WHATSAPP_PACKAGES) return
 
         val configRepo = SecureConfigRepository.getInstance(applicationContext)
         val config = configRepo.currentConfig
@@ -73,7 +89,6 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val chatTitle = extracted.first
         val incomingText = extracted.second
 
-        // If user specified a target contact for ongoing chat loop, filter politely
         val targetFilter = config.whatsappTargetContact.trim()
         if (targetFilter.isNotBlank() && !chatTitle.contains(targetFilter, ignoreCase = true)) {
             return
@@ -92,6 +107,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         AssistantRuntimeHub.setOverlayStatus("Replying to $chatTitle…")
 
         val historySnapshot = AssistantRuntimeHub.getHistorySnapshot(chatKey)
+        val memoryContext = UserMemoryRepository.getInstance(applicationContext).buildMemoryPromptContext()
         val contentIntent = notification.contentIntent
 
         serviceScope.launch {
@@ -101,7 +117,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 sender = chatTitle,
                 incomingMessage = incomingText,
                 history = historySnapshot,
-                systemInstruction = config.customSystemPrompt
+                systemInstruction = config.customSystemPrompt,
+                memoryContext = memoryContext
             )
 
             if (!configRepo.currentConfig.autoReplyEnabled) {
@@ -144,6 +161,62 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 AssistantRuntimeHub.setOverlayStatus("Gemini error • check key")
             }
         }
+    }
+
+    private fun recordUniversalNotification(
+        packageName: String,
+        notification: Notification,
+        postTimeMs: Long
+    ) {
+        val extras = notification.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+
+        val msgFromHistory = getParcelableBundleArray(extras, Notification.EXTRA_MESSAGES)
+            ?.lastOrNull()
+            ?.getCharSequence("text")
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+
+        val message = msgFromHistory.ifBlank { bigText }.ifBlank { normalText }.ifBlank { subText }
+        if (title.isBlank() && message.isBlank()) return
+        if (isNonReplyablePlaceholder(message) && !message.contains("call", ignoreCase = true)) return
+
+        val appName = runCatching {
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(packageName)
+
+        val category = when {
+            notification.category == Notification.CATEGORY_CALL ||
+                packageName.contains("dialer") || packageName.contains("telecom") ||
+                message.contains("call", ignoreCase = true) -> "Call"
+            packageName in Constants.WHATSAPP_PACKAGES -> "WhatsApp"
+            packageName.contains("messaging") || packageName.contains("mms") ||
+                packageName.contains("sms") -> "SMS"
+            packageName == Constants.PACKAGE_INSTAGRAM -> "Instagram"
+            packageName == Constants.PACKAGE_FACEBOOK || packageName == Constants.PACKAGE_MESSENGER -> "Facebook"
+            packageName == Constants.PACKAGE_YOUTUBE -> "YouTube"
+            else -> notification.category ?: "App"
+        }
+
+        val timeFmt = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(postTimeMs))
+        AssistantRuntimeHub.recordCapturedNotification(
+            CapturedNotification(
+                id = AssistantRuntimeHub.nextId(),
+                packageName = packageName,
+                appName = appName,
+                title = title.ifBlank { appName },
+                sender = title,
+                message = message.ifBlank { title },
+                category = category,
+                timestamp = timeFmt,
+                timestampMs = postTimeMs
+            )
+        )
     }
 
     private fun extractIncomingMessage(notification: Notification): Pair<String, String>? {

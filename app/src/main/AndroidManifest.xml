@@ -4,9 +4,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
@@ -18,11 +20,20 @@
         <package android:name="com.facebook.orca" />
         <package android:name="com.android.chrome" />
         <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.apps.bard" />
         <package android:name="com.android.vending" />
         <package android:name="com.google.android.apps.maps" />
         <package android:name="com.google.android.calendar" />
+        <package android:name="com.google.android.contacts" />
+        <package android:name="com.android.contacts" />
+        <package android:name="com.google.android.apps.nbu.files" />
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.google.android.documentsui" />
         <package android:name="com.github.android" />
         <package android:name="com.termux" />
+        <package android:name="com.aide.ui" />
+        <package android:name="io.spck" />
+        <package android:name="com.rhmsoft.code" />
         <package android:name="com.dts.freefireth" />
         <package android:name="com.dts.freefiremax" />
         <package android:name="com.pubg.imobile" />
@@ -80,6 +91,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".service.ScreenProjectionConsentActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".service.OverlayService"
             android:exported="false"
@@ -88,6 +104,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating voice and text assistant overlay for hands-free accessibility automation" />
         </service>
+
+        <service
+            android:name=".service.ScreenVisionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <service
             android:name=".service.WhatsAppNotificationService"

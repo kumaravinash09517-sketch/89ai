@@ -127,5 +127,62 @@ class ExampleUnitTest {
         assertTrue(AssistantRuntimeHub.shouldProcessIncomingMessage(chatKey, "Kahan ho?"))
         AssistantRuntimeHub.appendConversationTurn(chatKey, "Kahan ho?", "Ghar par hoon!")
         assertFalse(AssistantRuntimeHub.shouldProcessIncomingMessage(chatKey, "Ghar par hoon!"))
+
+        AssistantRuntimeHub.clearCapturedNotifications()
+        AssistantRuntimeHub.recordCapturedNotification(
+            com.example.data.CapturedNotification(
+                id = AssistantRuntimeHub.nextId(),
+                packageName = "com.whatsapp",
+                appName = "WhatsApp",
+                title = "Avinash",
+                sender = "Avinash",
+                message = "Testing Kundli notification",
+                category = "WHATSAPP",
+                timestamp = "12:00:00",
+                timestampMs = 1_000_000L
+            )
+        )
+        assertEquals(1, AssistantRuntimeHub.capturedNotifications.value.size)
+        assertEquals(1, AssistantRuntimeHub.serviceStatus.value.capturedNotificationsCount)
+    }
+
+    @Test
+    fun `fallback planner covers vision memory search kundli toggles ai chat code studio and ludo`() {
+        val visionSteps = planner.fallbackParse("See screen and tell me what is on my screen")
+        assertEquals(StepActionType.CAPTURE_SCREEN_VISION, visionSteps[0].action)
+        assertEquals(StepActionType.ANSWER_CONVERSATION, visionSteps[1].action)
+
+        val saveMem = planner.fallbackParse("Remember that I prefer Kotlin and Jetpack Compose")
+        assertEquals(StepActionType.SAVE_MEMORY, saveMem.first().action)
+
+        val recallMem = planner.fallbackParse("Who am I and what do you remember?")
+        assertEquals(StepActionType.RECALL_MEMORY, recallMem.first().action)
+
+        val kundli = planner.fallbackParse("Read my notification kundli")
+        assertEquals(StepActionType.INSPECT_NOTIFICATIONS, kundli.first().action)
+
+        val contacts = planner.fallbackParse("Find contact Avinash Vishwakarma")
+        assertEquals(StepActionType.SEARCH_CONTACTS, contacts.first().action)
+
+        val files = planner.fallbackParse("Search file AssistantHelper and check downloads")
+        assertEquals(StepActionType.SEARCH_FILES, files.first().action)
+
+        val toggleWifi = planner.fallbackParse("Turn on Wi-Fi")
+        assertEquals(StepActionType.TOGGLE_DEVICE_SETTING, toggleWifi.first().action)
+        assertEquals("WIFI", toggleWifi.first().target)
+        assertEquals("ON", toggleWifi.first().payload)
+
+        val aiChat = planner.fallbackParse("Chat with Meta AI on WhatsApp")
+        assertEquals(StepActionType.OPEN_APP, aiChat[0].action)
+        assertEquals(StepActionType.AI_TO_AI_CHAT, aiChat[1].action)
+        assertEquals("META_AI", aiChat[1].target)
+
+        val codeStudio = planner.fallbackParse("In Android Code Studio create Helper.kt")
+        assertEquals(StepActionType.OPEN_APP, codeStudio[0].action)
+        assertEquals(StepActionType.CODE_APP_AUTOMATE, codeStudio[1].action)
+
+        val ludo = planner.fallbackParse("Open Ludo King and roll dice")
+        assertEquals(StepActionType.OPEN_APP, ludo[0].action)
+        assertEquals(StepActionType.PLAY_LUDO_TURN, ludo[1].action)
     }
 }

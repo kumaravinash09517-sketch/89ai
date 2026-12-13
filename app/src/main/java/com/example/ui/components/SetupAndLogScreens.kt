@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.HourglassEmpty
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Card
@@ -48,9 +50,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ActivityLogEntry
+import com.example.data.CapturedNotification
 import com.example.data.LogLevel
 import com.example.data.PlannedStep
 import com.example.data.ScreenSnapshot
@@ -72,6 +76,8 @@ fun PermissionsSetupSection(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onRequestMicPermission: () -> Unit,
+    onRequestContactsPermission: () -> Unit,
+    onRequestScreenVision: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -95,7 +101,7 @@ fun PermissionsSetupSection(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Enable these Android permissions so Assistant 89 can display its floating overlay, inspect active screens, recover voice input automatically, and execute UI steps hands-free.",
+                    text = "Enable these Android permissions so Assistant 89 can display its floating overlay, capture full-screen UI & visual frames, read your Notification Kundli, search contacts, and execute hands-free tasks.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -103,7 +109,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.Layers,
                     title = stringResource(R.string.btn_open_overlay_settings),
-                    description = "Required to float the live 89 orb & conversational panel over YouTube, WhatsApp, games, and other apps.",
+                    description = "Required to float the live 89 orb & conversational panel over YouTube, WhatsApp, games, and Code Studio.",
                     isGranted = status.overlayPermissionGranted,
                     actionLabel = if (status.overlayPermissionGranted) "Granted" else "Open Settings",
                     testTag = "btn_setup_overlay",
@@ -113,7 +119,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.AccessibilityNew,
                     title = stringResource(R.string.btn_open_accessibility),
-                    description = "Required to wait for app load, inspect UI trees, tap with gesture fallback, subscribe/like/comment on YouTube, and automate WhatsApp.",
+                    description = "Required for multi-window UI tree vision, human-like keyboard typing, Quick Settings toggles, and multi-app automation.",
                     isGranted = status.accessibilityConnected,
                     actionLabel = if (status.accessibilityConnected) "Active" else "Open Settings",
                     testTag = "btn_setup_accessibility",
@@ -123,7 +129,7 @@ fun PermissionsSetupSection(
                 PermissionSetupTile(
                     icon = Icons.Filled.NotificationsActive,
                     title = stringResource(R.string.btn_open_notification),
-                    description = "Required to read incoming WhatsApp & WhatsApp Business messages for ongoing auto-reply loops.",
+                    description = "Required for Universal Notification Kundli (Calls, SMS, WhatsApp, Instagram, YouTube) & auto-reply loops.",
                     isGranted = status.notificationListenerConnected,
                     actionLabel = if (status.notificationListenerConnected) "Active" else "Open Settings",
                     testTag = "btn_setup_notification_listener",
@@ -140,11 +146,31 @@ fun PermissionsSetupSection(
                     onClick = onRequestMicPermission
                 )
 
+                PermissionSetupTile(
+                    icon = Icons.Filled.Contacts,
+                    title = stringResource(R.string.btn_grant_contacts),
+                    description = "Allows smart contact name & phone number lookup when searching or dialing contacts.",
+                    isGranted = status.contactsPermissionGranted,
+                    actionLabel = if (status.contactsPermissionGranted) "Granted" else "Grant Contacts",
+                    testTag = "btn_setup_contacts",
+                    onClick = onRequestContactsPermission
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.ScreenshotMonitor,
+                    title = stringResource(R.string.btn_enable_screen_vision),
+                    description = "Optional on-demand MediaProjection capture for Ludo boards, games, or unlabeled custom views (Android 11+ also uses Accessibility screenshots).",
+                    isGranted = status.screenVisionProjectionActive,
+                    actionLabel = if (status.screenVisionProjectionActive) "Active" else "Enable Vision",
+                    testTag = "btn_setup_screen_vision",
+                    onClick = onRequestScreenVision
+                )
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     PermissionSetupTile(
                         icon = Icons.Filled.Notifications,
                         title = stringResource(R.string.btn_grant_notifications),
-                        description = "Keeps the foreground Floating Overlay service notification reliable.",
+                        description = "Keeps the foreground Floating Overlay and Screen Vision services reliable.",
                         isGranted = status.notificationPostPermissionGranted,
                         actionLabel = if (status.notificationPostPermissionGranted) "Granted" else "Allow",
                         testTag = "btn_setup_post_notifications",
@@ -234,7 +260,9 @@ fun StepExecutionAndLogSection(
     overlayStatusText: String,
     screenSnapshot: ScreenSnapshot,
     steps: List<PlannedStep>,
+    capturedNotifications: List<CapturedNotification>,
     logs: List<ActivityLogEntry>,
+    onClearNotifications: () -> Unit,
     onClearLogs: () -> Unit,
     onResetChats: () -> Unit,
     modifier: Modifier = Modifier
@@ -317,7 +345,56 @@ fun StepExecutionAndLogSection(
             }
         }
 
-        // 2. Live Activity Log Stream
+        // 2. Universal Notification Kundli Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Notification Kundli (${capturedNotifications.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    TextButton(
+                        onClick = onClearNotifications,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_clear_kundli")
+                    ) {
+                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Clear")
+                    }
+                }
+
+                if (capturedNotifications.isEmpty()) {
+                    Text(
+                        text = "Incoming Phone Calls, SMS, WhatsApp, Instagram, Facebook & YouTube notifications captured by Notification Access appear here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        capturedNotifications.take(20).forEach { notif ->
+                            NotificationKundliRow(notif = notif)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Live Activity Log Stream
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -376,6 +453,58 @@ fun StepExecutionAndLogSection(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationKundliRow(notif: CapturedNotification) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .border(1.dp, SponticIndigo.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Surface(shape = RoundedCornerShape(6.dp), color = SponticIndigo.copy(alpha = 0.25f)) {
+            Text(
+                text = notif.category,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFD6D4FF),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${notif.appName} • ${notif.sender.ifBlank { notif.title }}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = SponticCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = notif.timestamp,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (notif.message.isNotBlank()) {
+                Text(
+                    text = notif.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

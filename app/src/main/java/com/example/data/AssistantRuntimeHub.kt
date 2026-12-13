@@ -41,6 +41,8 @@ data class ServiceRuntimeStatus(
     val overlayPermissionGranted: Boolean = false,
     val overlayRunning: Boolean = false,
     val microphonePermissionGranted: Boolean = false,
+    val contactsPermissionGranted: Boolean = false,
+    val screenVisionProjectionActive: Boolean = false,
     val notificationPostPermissionGranted: Boolean = true,
     val isExecutingSteps: Boolean = false,
     val isListeningVoice: Boolean = false,
@@ -50,6 +52,7 @@ data class ServiceRuntimeStatus(
     val latestAssistantReply: String = "",
     val activeConversationsCount: Int = 0,
     val totalRepliesSent: Int = 0,
+    val capturedNotificationsCount: Int = 0,
     val lastVoiceCommand: String = "",
     val lastGeneratedFilePath: String = ""
 )
@@ -57,10 +60,10 @@ data class ServiceRuntimeStatus(
 /**
  * Thread-safe runtime coordinator for Assistant 89:
  * - Multi-step queue state & abort control
- * - Live screen snapshot & conversational Q&A memory
+ * - Full-screen UI snapshot & conversational Q&A memory
+ * - Universal notification inspector store ("Kundli")
  * - Single-owner voice microphone coordination across MainActivity and OverlayService
  * - WhatsApp per-chat context history & self-echo loop protection
- * - Live execution activity log
  */
 object AssistantRuntimeHub {
 
@@ -88,6 +91,9 @@ object AssistantRuntimeHub {
     private val _conversation = MutableStateFlow<List<ConversationMessage>>(emptyList())
     val conversation: StateFlow<List<ConversationMessage>> = _conversation.asStateFlow()
 
+    private val _capturedNotifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
+    val capturedNotifications: StateFlow<List<CapturedNotification>> = _capturedNotifications.asStateFlow()
+
     private val abortFlag = AtomicBoolean(false)
     private var sequenceId = 0L
     private var activeVoiceStopCallback: (() -> Unit)? = null
@@ -97,6 +103,7 @@ object AssistantRuntimeHub {
         notificationListenerConnected: Boolean = _serviceStatus.value.notificationListenerConnected,
         overlayPermissionGranted: Boolean = _serviceStatus.value.overlayPermissionGranted,
         microphonePermissionGranted: Boolean = _serviceStatus.value.microphonePermissionGranted,
+        contactsPermissionGranted: Boolean = _serviceStatus.value.contactsPermissionGranted,
         notificationPostPermissionGranted: Boolean = _serviceStatus.value.notificationPostPermissionGranted
     ) {
         _serviceStatus.value = _serviceStatus.value.copy(
@@ -104,6 +111,7 @@ object AssistantRuntimeHub {
             notificationListenerConnected = notificationListenerConnected,
             overlayPermissionGranted = overlayPermissionGranted,
             microphonePermissionGranted = microphonePermissionGranted,
+            contactsPermissionGranted = contactsPermissionGranted,
             notificationPostPermissionGranted = notificationPostPermissionGranted
         )
     }
@@ -120,6 +128,10 @@ object AssistantRuntimeHub {
         _serviceStatus.value = _serviceStatus.value.copy(overlayRunning = running)
     }
 
+    fun updateScreenVisionProjectionActive(active: Boolean) {
+        _serviceStatus.value = _serviceStatus.value.copy(screenVisionProjectionActive = active)
+    }
+
     fun setOverlayStatus(text: String) {
         _serviceStatus.value = _serviceStatus.value.copy(overlayStatusText = text)
     }
@@ -132,9 +144,6 @@ object AssistantRuntimeHub {
         _serviceStatus.value = _serviceStatus.value.copy(isSpeakingTts = speaking)
     }
 
-    /**
-     * Prevents microphone conflicts between MainActivity and OverlayService.
-     */
     @Synchronized
     fun claimMicrophoneOwner(owner: String, stopCallback: () -> Unit) {
         val currentOwner = _serviceStatus.value.activeMicOwner
@@ -173,6 +182,26 @@ object AssistantRuntimeHub {
 
     fun recordVoiceCommand(transcript: String) {
         _serviceStatus.value = _serviceStatus.value.copy(lastVoiceCommand = transcript)
+    }
+
+    fun recordCapturedNotification(entry: CapturedNotification) {
+        val current = _capturedNotifications.value
+        val duplicateRecent = current.firstOrNull()?.let { latest ->
+            latest.packageName == entry.packageName &&
+                latest.title == entry.title &&
+                latest.message == entry.message &&
+                (entry.timestampMs - latest.timestampMs) < 3_500L
+        } ?: false
+        if (duplicateRecent) return
+
+        val updated = (listOf(entry) + current).take(Constants.MAX_CAPTURED_NOTIFICATIONS)
+        _capturedNotifications.value = updated
+        _serviceStatus.value = _serviceStatus.value.copy(capturedNotificationsCount = updated.size)
+    }
+
+    fun clearCapturedNotifications() {
+        _capturedNotifications.value = emptyList()
+        _serviceStatus.value = _serviceStatus.value.copy(capturedNotificationsCount = 0)
     }
 
     fun appendAssistantConversation(userText: String, assistantText: String, modelTag: String = "") {

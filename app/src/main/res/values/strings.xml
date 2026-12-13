@@ -21,6 +21,8 @@
     <string name="btn_open_accessibility">Accessibility Service</string>
     <string name="btn_open_notification">Notification Access</string>
     <string name="btn_grant_microphone">Microphone Access</string>
+    <string name="btn_grant_contacts">Contacts Access</string>
+    <string name="btn_enable_screen_vision">Screen Capture Vision</string>
     <string name="btn_grant_notifications">Post Notifications</string>
 
     <string name="btn_launch_overlay">Launch Floating Overlay</string>
@@ -38,7 +40,7 @@
     <string name="label_gemini_api_key">Google Gemini API Key</string>
     <string name="hint_gemini_api_key">Paste your Gemini API key (AIza…)</string>
     <string name="label_command_input">Voice, Question, or Multi-Step Command</string>
-    <string name="hint_command_input">e.g. Open WhatsApp and send hi to avinash Vishwakarma</string>
+    <string name="hint_command_input">e.g. See screen, Notification kundli, or Chat with Meta AI</string>
     <string name="label_target_contact">Target WhatsApp Contact (Optional)</string>
     <string name="hint_target_contact">Leave blank for all incoming chats, or e.g. Avinash</string>
     <string name="label_system_persona">WhatsApp Reply Style &amp; Topic</string>

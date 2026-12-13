@@ -20,8 +20,15 @@ import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
+data class GeminiInlineData(
+    val mimeType: String,
+    val data: String
+)
+
+@JsonClass(generateAdapter = true)
 data class GeminiPart(
-    val text: String? = null
+    val text: String? = null,
+    val inlineData: GeminiInlineData? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -97,7 +104,8 @@ data class GeminiResult(
 
 /**
  * Direct on-device Google Gemini API client with live listModels discovery,
- * rapid 503/429/404 model fallback across 3.x/4.x models, and screen-aware Q&A/code generation.
+ * rapid 503/429/404 model fallback across 3.x/4.x models, multimodal screen vision,
+ * persistent user memory injection, and AI-to-AI chat turn generation.
  */
 class GeminiDirectClient {
 
@@ -106,13 +114,13 @@ class GeminiDirectClient {
         .build()
 
     private val logging = HttpLoggingInterceptor().apply {
-        // BASIC avoids leaking x-goog-api-key headers or user chat payloads
+        // BASIC avoids leaking x-goog-api-key headers or payloads
         level = HttpLoggingInterceptor.Level.BASIC
     }
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .addInterceptor(logging)
@@ -257,27 +265,67 @@ class GeminiDirectClient {
         candidateModels: List<String>,
         userQuery: String,
         screenSummary: String,
-        history: List<GeminiContent>
+        memoryContext: String,
+        history: List<GeminiContent>,
+        screenshotBase64: String? = null
     ): Result<GeminiResult> {
         val systemPrompt = buildString {
-            append("You are Assistant 89 by Spontic, a fast, friendly, live screen-aware Android AI assistant. ")
+            append("You are Assistant 89 by Spontic, a fast, friendly, full-screen-aware Android AI assistant. ")
             append("Answer in the user's language (English, Hindi, or Hinglish) clearly and concisely in 1-4 sentences unless they asked for code or detailed steps. ")
-            append("Do not invent real-time weather/sensor values you cannot verify; if live web data is needed, give a clear helpful summary and note you can open Google/Chrome search if desired.")
+            if (memoryContext.isNotBlank()) {
+                append("\n\n").append(memoryContext)
+            }
             if (screenSummary.isNotBlank()) {
-                append("\n\nCurrent device screen context:\n").append(screenSummary.take(1500))
+                append("\n\nCurrent Full Screen UI Context:\n").append(screenSummary.take(2400))
             }
         }
-        val contents = history.takeLast(10) + GeminiContent(
-            role = "user",
-            parts = listOf(GeminiPart(text = userQuery))
-        )
+
+        val parts = mutableListOf(GeminiPart(text = userQuery))
+        if (!screenshotBase64.isNullOrBlank()) {
+            parts.add(GeminiPart(inlineData = GeminiInlineData("image/jpeg", screenshotBase64)))
+        }
+
+        val contents = history.takeLast(10) + GeminiContent(role = "user", parts = parts)
         return generateWithFallback(
             apiKey = apiKey,
             candidateModels = candidateModels,
             systemInstruction = systemPrompt,
             contents = contents,
-            temperature = 0.6,
-            maxOutputTokens = 450
+            temperature = 0.55,
+            maxOutputTokens = 520
+        )
+    }
+
+    suspend fun locateScreenPointWithVision(
+        apiKey: String,
+        candidateModels: List<String>,
+        goal: String,
+        screenshotBase64: String,
+        screenSummary: String
+    ): Result<GeminiResult> {
+        val prompt = """
+            Analyze this Android screenshot and UI summary to find the exact element to tap for: "$goal".
+            UI Summary: ${screenSummary.take(900)}
+            Return ONLY valid JSON: {"xRatio": 0.50, "yRatio": 0.50, "reason": "short label"}
+            where xRatio and yRatio are normalized 0.0..1.0 coordinates from top-left.
+        """.trimIndent()
+        val contents = listOf(
+            GeminiContent(
+                role = "user",
+                parts = listOf(
+                    GeminiPart(text = prompt),
+                    GeminiPart(inlineData = GeminiInlineData("image/jpeg", screenshotBase64))
+                )
+            )
+        )
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = "Output ONLY valid JSON with normalized xRatio and yRatio.",
+            contents = contents,
+            temperature = 0.1,
+            maxOutputTokens = 160,
+            responseMimeType = "application/json"
         )
     }
 
@@ -308,7 +356,8 @@ class GeminiDirectClient {
         sender: String,
         incomingMessage: String,
         history: List<GeminiContent>,
-        systemInstruction: String
+        systemInstruction: String,
+        memoryContext: String = ""
     ): Result<GeminiResult> {
         val contents = history.takeLast(16) + GeminiContent(
             role = "user",
@@ -316,8 +365,11 @@ class GeminiDirectClient {
         )
         val fullInstruction = buildString {
             append(systemInstruction.trim())
-            append("\nActive WhatsApp sender/chat: ").append(sender)
-            append("\nReply naturally and concisely in the sender's language (Hindi, Hinglish, or English). Do not use markdown formatting.")
+            if (memoryContext.isNotBlank()) {
+                append("\n").append(memoryContext)
+            }
+            append("\nActive chat partner: ").append(sender)
+            append("\nReply naturally and concisely in the partner's language (Hindi, Hinglish, or English). Do not use markdown formatting.")
         }
         return generateWithFallback(
             apiKey = apiKey,

@@ -25,6 +25,13 @@ object ServiceStatusHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun isContactsPermissionGranted(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     fun isPostNotificationsGranted(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(

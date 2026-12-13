@@ -12,6 +12,7 @@ enum class StepActionType {
     OPEN_APP,
     WAIT_FOR_APP,
     INSPECT_SCREEN,
+    CAPTURE_SCREEN_VISION,
     SEARCH_IN_APP,
     OPEN_CHANNEL_OR_RESULT,
     TAP_SUBSCRIBE,
@@ -27,11 +28,20 @@ enum class StepActionType {
     MAKE_CALL,
     START_WHATSAPP_CHAT_LOOP,
     STOP_WHATSAPP_CHAT_LOOP,
+    AI_TO_AI_CHAT,
     WEB_SEARCH,
     OPEN_SETTINGS,
+    TOGGLE_DEVICE_SETTING,
+    SEARCH_CONTACTS,
+    SEARCH_FILES,
+    INSPECT_NOTIFICATIONS,
+    SAVE_MEMORY,
+    RECALL_MEMORY,
     CREATE_CODE_FILE,
+    CODE_APP_AUTOMATE,
     CHECK_UTILITY_INFO,
     GAME_INTERACT,
+    PLAY_LUDO_TURN,
     ANSWER_CONVERSATION,
     WAIT
 }
@@ -55,7 +65,8 @@ data class ScreenElementInfo(
     val isEditable: Boolean,
     val isScrollable: Boolean,
     val centerX: Int,
-    val centerY: Int
+    val centerY: Int,
+    val windowIndex: Int = 0
 )
 
 data class ScreenSnapshot(
@@ -63,8 +74,10 @@ data class ScreenSnapshot(
     val appDisplayName: String = "",
     val capturedAtMs: Long = 0L,
     val totalNodes: Int = 0,
+    val windowCount: Int = 0,
     val hasScrollableContainer: Boolean = false,
     val elements: List<ScreenElementInfo> = emptyList(),
+    val fullVisibleText: String = "",
     val summaryText: String = "No active window inspected yet."
 )
 
@@ -74,4 +87,25 @@ data class ConversationMessage(
     val text: String,
     val modelTag: String = "",
     val timestamp: String = ""
+)
+
+data class CapturedNotification(
+    val id: Long,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val sender: String,
+    val message: String,
+    val category: String,
+    val timestamp: String,
+    val timestampMs: Long
+)
+
+data class UserProfileMemory(
+    val userName: String = "Avinash",
+    val preferredAddress: String = "Avinash sir",
+    val locationContext: String = "",
+    val bioNotes: String = "",
+    val customFacts: List<String> = emptyList(),
+    val recentTaskMemories: List<String> = emptyList()
 )

@@ -108,7 +108,9 @@ class OverlayService : Service() {
                 val lower = fullCommand.lowercase()
                 val keepOpen = lower.contains("?") || lower.startsWith("what") ||
                     lower.startsWith("how") || lower.startsWith("explain") ||
-                    lower.contains("inspect screen")
+                    lower.contains("inspect screen") || lower.contains("see screen") ||
+                    lower.contains("kundli") || lower.contains("notification") ||
+                    lower.contains("who am i") || lower.contains("remember")
                 if (!keepOpen) {
                     collapseToBubble()
                 }
@@ -157,7 +159,8 @@ class OverlayService : Service() {
         serviceScope.launch {
             AssistantRuntimeHub.screenSnapshot.collectLatest { snap ->
                 val label = snap.appDisplayName.ifBlank { snap.packageName.ifBlank { "Waiting for screen" } }
-                screenBadgeView?.text = "Screen: $label • ${snap.elements.size} UI nodes"
+                val visionTag = if (AssistantRuntimeHub.serviceStatus.value.screenVisionProjectionActive) "Vision+" else "UI"
+                screenBadgeView?.text = "$visionTag: $label • ${snap.windowCount}w / ${snap.elements.size} nodes"
             }
         }
 
@@ -460,19 +463,31 @@ class OverlayService : Service() {
         autoListenButton = autoBtn
 
         val askScreenBtn = Button(this).apply {
-            text = "Ask Screen"
+            text = "Vision"
             textSize = 11f
             setTextColor(Color.parseColor("#00E5C3"))
             background = roundedBg("#132A38", dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { leftMargin = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { leftMargin = dp(6) }
             setOnClickListener {
                 AssistantAccessibilityService.instance?.refreshScreenSnapshot()
-                executor.executeCommand("What is on my screen right now? Summarize briefly.")
+                executor.executeCommand("See screen visually and summarize what is on my screen right now.")
+            }
+        }
+
+        val kundliBtn = Button(this).apply {
+            text = "Kundli"
+            textSize = 11f
+            setTextColor(Color.parseColor("#D6D4FF"))
+            background = roundedBg("#242352", dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.85f).apply { leftMargin = dp(6) }
+            setOnClickListener {
+                executor.executeCommand("Read my notification kundli")
             }
         }
 
         quickRow.addView(autoBtn)
         quickRow.addView(askScreenBtn)
+        quickRow.addView(kundliBtn)
 
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

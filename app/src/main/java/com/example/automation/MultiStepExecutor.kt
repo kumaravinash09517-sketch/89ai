@@ -4,18 +4,23 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.config.Constants
 import com.example.data.AssistantRuntimeHub
 import com.example.data.LogLevel
+import com.example.data.PhoneSearchHelper
 import com.example.data.PlannedStep
 import com.example.data.SecureConfigRepository
 import com.example.data.StepActionType
 import com.example.data.StepStatus
+import com.example.data.UserMemoryRepository
 import com.example.network.GeminiDirectClient
 import com.example.service.AssistantAccessibilityService
+import com.example.service.ServiceStatusHelper
+import com.example.vision.ScreenVisionManager
 import com.example.voice.VoiceReplySpeaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,15 +28,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Hands-free, screen-aware multi-step executor & conversational handler for Assistant 89.
- * Waits for target apps/UI trees to finish loading before tapping, retries with gesture fallbacks,
- * logs every transition clearly, and supports optional TTS voice feedback & continuous re-listen.
+ * Hands-free, full-screen-aware multi-step executor & conversational handler for Assistant 89:
+ * - Full multi-window UI tree + optional MediaProjection / API 30 visual screenshot understanding
+ * - Persistent user memory (Avinash / Avinash sir, profile, facts, recent tasks)
+ * - Smart Contacts & Scoped File/Downloads + File Manager automation
+ * - Universal Notification Inspector ("Kundli")
+ * - Interactive AI-to-AI chat (Meta AI on WhatsApp / Gemini app)
+ * - Quick Device Toggles (Wi-Fi, Bluetooth, Hotspot, Airplane/Flight, Flashlight/Torch)
+ * - Android Code Studio / Dev app automation + Ludo visual turn play
  */
 class MultiStepExecutor private constructor(private val appContext: Context) {
 
@@ -39,10 +50,14 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
     private val geminiClient = GeminiDirectClient()
     private val planner = CommandPlanner(geminiClient)
     private val configRepo = SecureConfigRepository.getInstance(appContext)
+    private val memoryRepo = UserMemoryRepository.getInstance(appContext)
     private val speaker = VoiceReplySpeaker.getInstance(appContext)
 
     private var activeJob: Job? = null
     private var continuousCycleListener: (() -> Unit)? = null
+
+    @Volatile
+    private var cachedRunScreenshotBase64: String? = null
 
     fun setContinuousCycleListener(listener: (() -> Unit)?) {
         continuousCycleListener = listener
@@ -54,22 +69,25 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
 
         activeJob?.cancel()
         AssistantRuntimeHub.resetAbort()
+        cachedRunScreenshotBase64 = null
 
         activeJob = scope.launch {
             AssistantRuntimeHub.setExecutingSteps(true)
-            AssistantRuntimeHub.setOverlayStatus("Inspecting screen & planning…")
+            AssistantRuntimeHub.setOverlayStatus("Inspecting full screen & planning…")
             AssistantRuntimeHub.addLog(LogLevel.INFO, "Command Received", command)
 
-            // Capture fresh screen context before planning
+            // Capture fresh full-window screen context before planning
             val screenSnapshot = AssistantAccessibilityService.instance?.refreshScreenSnapshot()
                 ?: AssistantRuntimeHub.screenSnapshot.value
 
             val config = configRepo.currentConfig
+            val memoryContext = memoryRepo.buildMemoryPromptContext()
             val steps = planner.plan(
                 command = command,
                 apiKey = config.geminiApiKey,
                 candidateModels = config.orderedCandidateModels(),
-                screenContextSummary = screenSnapshot.summaryText
+                screenContextSummary = screenSnapshot.summaryText,
+                memoryContext = memoryContext
             )
 
             if (steps.isEmpty()) {
@@ -78,7 +96,7 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                 AssistantRuntimeHub.addLog(
                     LogLevel.WARNING,
                     "No Executable Steps",
-                    "Try a question or multi-step command (YouTube, WhatsApp, Call, Settings, Code, Chrome, or Games)."
+                    "Try a question or multi-step command (Vision, Notifications Kundli, Contacts, Files, Toggles, WhatsApp, YouTube, Code, or Ludo)."
                 )
                 return@launch
             }
@@ -88,7 +106,7 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             for (step in steps) {
                 if (AssistantRuntimeHub.isAbortRequested()) break
 
-                AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.RUNNING, "Checking screen readiness…")
+                AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.RUNNING, "Inspecting screen readiness…")
                 AssistantRuntimeHub.setOverlayStatus("Step ${step.index}/${steps.size}: ${step.label}")
 
                 val result = runSingleStep(step)
@@ -105,10 +123,13 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                 delay(380L)
             }
 
+            cachedRunScreenshotBase64 = null
             AssistantRuntimeHub.setExecutingSteps(false)
+
             if (AssistantRuntimeHub.isAbortRequested()) {
                 AssistantRuntimeHub.setOverlayStatus("Execution stopped")
             } else {
+                memoryRepo.recordTaskMemory(command)
                 val summaryStatus = if (steps.size == 1 && steps.first().action == StepActionType.ANSWER_CONVERSATION) {
                     "Replied • Ready"
                 } else {
@@ -125,6 +146,7 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
     fun stopAll() {
         activeJob?.cancel()
         activeJob = null
+        cachedRunScreenshotBase64 = null
         speaker.stop()
         AssistantRuntimeHub.requestAbort()
         configRepo.setAutoReplyEnabled(false)
@@ -140,8 +162,15 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             StepActionType.STOP_WHATSAPP_CHAT_LOOP,
             StepActionType.WEB_SEARCH,
             StepActionType.OPEN_SETTINGS,
+            StepActionType.SEARCH_CONTACTS,
+            StepActionType.SEARCH_FILES,
+            StepActionType.INSPECT_NOTIFICATIONS,
+            StepActionType.SAVE_MEMORY,
+            StepActionType.RECALL_MEMORY,
             StepActionType.CREATE_CODE_FILE,
             StepActionType.CHECK_UTILITY_INFO,
+            StepActionType.CAPTURE_SCREEN_VISION,
+            StepActionType.TOGGLE_DEVICE_SETTING,
             StepActionType.ANSWER_CONVERSATION,
             StepActionType.WAIT
         )
@@ -165,7 +194,18 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
 
             StepActionType.INSPECT_SCREEN -> {
                 val snap = accessibility?.refreshScreenSnapshot() ?: AssistantRuntimeHub.screenSnapshot.value
-                Result.success("Inspected ${snap.appDisplayName.ifBlank { "screen" }} (${snap.elements.size} UI nodes)")
+                Result.success("Inspected ${snap.appDisplayName.ifBlank { "screen" }} (${snap.windowCount} window(s), ${snap.elements.size} UI nodes)")
+            }
+
+            StepActionType.CAPTURE_SCREEN_VISION -> {
+                val snap = accessibility?.refreshScreenSnapshot() ?: AssistantRuntimeHub.screenSnapshot.value
+                val base64 = ScreenVisionManager.captureScreenJpegBase64(appContext)
+                cachedRunScreenshotBase64 = base64
+                if (base64 != null) {
+                    Result.success("Captured visual screenshot (${snap.windowCount} window(s), ${snap.elements.size} UI nodes)")
+                } else {
+                    Result.success("Captured UI hierarchy (${snap.elements.size} UI nodes); visual frame unavailable without Screen Vision/API 30+")
+                }
             }
 
             StepActionType.SEARCH_IN_APP -> {
@@ -269,8 +309,15 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
 
             StepActionType.TYPE_TEXT -> {
                 val svc = accessibility!!
+                val appendMode = step.payload.startsWith("APPEND", ignoreCase = true)
+                val hintFilter = step.payload.removePrefix("APPEND").removePrefix("|").trim()
                 val typed = retryWithLog(step, attempts = 3, delayMs = 600L) {
-                    svc.typeIntoFocusedOrMatchingField(step.target, step.payload)
+                    svc.typeIntoFocusedOrMatchingField(
+                        textToType = step.target,
+                        hintFilter = hintFilter,
+                        append = appendMode,
+                        submitAfter = false
+                    )
                 }
                 if (typed) Result.success("Typed \"${step.target.take(40)}\"")
                 else Result.failure(IllegalStateException("No editable field ready."))
@@ -299,7 +346,8 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                         sender = step.target,
                         incomingMessage = "Start a friendly conversation with ${step.target}.",
                         history = emptyList(),
-                        systemInstruction = config.customSystemPrompt
+                        systemInstruction = config.customSystemPrompt,
+                        memoryContext = memoryRepo.buildMemoryPromptContext()
                     ).getOrNull()?.text ?: "Hi!"
                 } else {
                     step.payload.ifBlank { "Hi!" }
@@ -344,15 +392,33 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                 Result.success("WhatsApp loop stopped")
             }
 
+            StepActionType.AI_TO_AI_CHAT -> handleAiToAiChat(step, accessibility!!)
+
             StepActionType.WEB_SEARCH -> handleWebSearch(step.target, accessibility)
 
             StepActionType.OPEN_SETTINGS -> handleOpenSettings(step.target)
 
+            StepActionType.TOGGLE_DEVICE_SETTING -> handleToggleDeviceSetting(step.target, step.payload, accessibility)
+
+            StepActionType.SEARCH_CONTACTS -> handleSearchContacts(step.target, accessibility)
+
+            StepActionType.SEARCH_FILES -> handleSearchFiles(step.target, step.payload, accessibility)
+
+            StepActionType.INSPECT_NOTIFICATIONS -> handleInspectNotifications(step.target, step.payload)
+
+            StepActionType.SAVE_MEMORY -> handleSaveMemory(step.target, step.payload)
+
+            StepActionType.RECALL_MEMORY -> handleRecallMemory(step.target)
+
             StepActionType.CREATE_CODE_FILE -> handleCreateCodeFile(step.target, step.payload)
+
+            StepActionType.CODE_APP_AUTOMATE -> handleCodeAppAutomate(step, accessibility!!)
 
             StepActionType.CHECK_UTILITY_INFO -> handleUtilityInfo(step.target, step.payload, accessibility)
 
             StepActionType.GAME_INTERACT -> handleGameInteraction(step, accessibility!!)
+
+            StepActionType.PLAY_LUDO_TURN -> handlePlayLudoTurn(step, accessibility!!)
 
             StepActionType.ANSWER_CONVERSATION -> handleConversation(step.target.ifBlank { step.label })
 
@@ -393,6 +459,494 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
         return Result.success("Opened $appNameOrPkg ($resolvedPackage)")
     }
 
+    private suspend fun handleSaveMemory(factText: String, rawCommand: String): Result<String> {
+        val cleanFact = factText.trim()
+        val lower = rawCommand.lowercase(Locale.getDefault())
+        val current = memoryRepo.currentMemory
+
+        val nameMatch = Regex("""(?i)(?:my name is|mera naam)\s+([a-zA-Z0-9 ._-]{2,40})""").find(rawCommand)
+        if (nameMatch != null) {
+            val extractedName = nameMatch.groupValues[1].trim()
+            val preferred = if (extractedName.endsWith("sir", ignoreCase = true)) extractedName else "$extractedName sir"
+            memoryRepo.updateProfile(
+                userName = extractedName,
+                preferredAddress = preferred,
+                locationContext = current.locationContext,
+                bioNotes = current.bioNotes
+            )
+            val reply = "Got it, $preferred! I updated your profile name and will remember it."
+            deliverConversationalOutput(rawCommand, reply, "Memory Saved")
+            return Result.success("Updated user name to $extractedName")
+        }
+
+        val updated = memoryRepo.rememberFact(cleanFact)
+        val reply = "Remembered for you, ${updated.preferredAddress}: \"$cleanFact\"."
+        deliverConversationalOutput(rawCommand, reply, "Memory Saved")
+        return Result.success("Saved memory (${updated.customFacts.size} facts)")
+    }
+
+    private suspend fun handleRecallMemory(query: String): Result<String> {
+        val m = memoryRepo.currentMemory
+        val summary = buildString {
+            append("You are ${m.userName} (addressed as ${m.preferredAddress}).")
+            if (m.locationContext.isNotBlank()) append(" Location: ${m.locationContext}.")
+            if (m.bioNotes.isNotBlank()) append(" Bio: ${m.bioNotes}.")
+            if (m.customFacts.isNotEmpty()) {
+                append("\nSaved facts: ${m.customFacts.take(8).joinToString("; ")}.")
+            }
+            if (m.recentTaskMemories.isNotEmpty()) {
+                append("\nRecent tasks: ${m.recentTaskMemories.take(4).joinToString("; ")}.")
+            }
+        }
+        deliverConversationalOutput(query, summary, "User Memory")
+        return Result.success("Recalled profile for ${m.preferredAddress}")
+    }
+
+    private suspend fun handleSearchContacts(
+        query: String,
+        accessibility: AssistantAccessibilityService?
+    ): Result<String> {
+        val hasPerm = ServiceStatusHelper.isContactsPermissionGranted(appContext)
+        if (hasPerm) {
+            val matches = PhoneSearchHelper.searchContacts(appContext, query, maxResults = 6)
+            if (matches.isNotEmpty()) {
+                val text = matches.joinToString("\n") { "• ${it.displayName}: ${it.phoneNumber}" }
+                deliverConversationalOutput(
+                    "Search contacts: $query",
+                    "Found ${matches.size} contact(s):\n$text",
+                    "Contacts"
+                )
+                return Result.success("Found ${matches.size} contact(s) for \"$query\"")
+            }
+        }
+
+        // Fall back to opening the Contacts app and searching via UI tree
+        val openResult = openAppByNameAndWaitReady("Contacts", accessibility)
+        if (openResult.isSuccess && accessibility != null && query.isNotBlank()) {
+            delay(500L)
+            accessibility.performSearchInActiveApp(query)
+            delay(700L)
+            val snap = accessibility.refreshScreenSnapshot()
+            val snippet = snap.fullVisibleText.lines().take(6).joinToString(" • ")
+            deliverConversationalOutput(
+                "Contacts search: $query",
+                if (hasPerm) "No local contact match for \"$query\"; searched inside Contacts app.\n$snippet"
+                else "Contacts permission not granted; opened Contacts app search for \"$query\".\n$snippet",
+                "Contacts UI"
+            )
+            return Result.success("Searched Contacts app for \"$query\"")
+        }
+
+        val msg = if (hasPerm) {
+            "No contacts matched \"$query\"."
+        } else {
+            "Grant Contacts permission in Assistant 89 Setup to query phone numbers directly."
+        }
+        deliverConversationalOutput("Search contacts: $query", msg, "Contacts")
+        return if (hasPerm) Result.success(msg) else Result.failure(IllegalStateException(msg))
+    }
+
+    private suspend fun handleSearchFiles(
+        query: String,
+        mode: String,
+        accessibility: AssistantAccessibilityService?
+    ): Result<String> {
+        val localMatches = PhoneSearchHelper.searchScopedFilesAndDownloads(appContext, query, maxResults = 12)
+        val localSummary = if (localMatches.isNotEmpty()) {
+            localMatches.joinToString("\n") { m ->
+                val tag = if (m.isDirectory) "[Folder]" else "${m.sizeBytes}B"
+                "• ${m.name} ($tag) — ${m.pathOrUri}"
+            }
+        } else {
+            ""
+        }
+
+        // Also open Files / File Manager if requested or if local search had no hits
+        val openFilesRes = openAppByNameAndWaitReady("Files", accessibility)
+        if (openFilesRes.isSuccess && accessibility != null) {
+            delay(550L)
+            if (query.isNotBlank()) {
+                accessibility.performSearchInActiveApp(query)
+                delay(900L)
+                if (mode.equals("OPEN", ignoreCase = true)) {
+                    accessibility.tapChannelOrTextResult(query)
+                    delay(650L)
+                }
+            }
+            val snap = accessibility.refreshScreenSnapshot()
+            val screenText = snap.fullVisibleText.take(1600)
+            val config = configRepo.currentConfig
+            val reply = if (mode.equals("SUMMARIZE", ignoreCase = true) && config.isReadyForGemini && screenText.isNotBlank()) {
+                geminiClient.generateConversationalReply(
+                    apiKey = config.geminiApiKey,
+                    candidateModels = config.orderedCandidateModels(),
+                    userQuery = "Summarize the files/folders visible here for query \"$query\" alongside local matches:\n$localSummary",
+                    screenSummary = snap.summaryText,
+                    memoryContext = memoryRepo.buildMemoryPromptContext(),
+                    history = emptyList()
+                ).getOrNull()?.text
+            } else {
+                null
+            } ?: buildString {
+                if (localSummary.isNotBlank()) {
+                    append("Workspace & Downloads matches:\n").append(localSummary).append("\n\n")
+                }
+                if (screenText.isNotBlank()) {
+                    append("Files screen items:\n").append(screenText.lines().take(8).joinToString("\n"))
+                } else if (localSummary.isBlank()) {
+                    append("Opened Files app; no exact matches found for \"$query\".")
+                }
+            }
+            deliverConversationalOutput("File search: $query", reply, "Files")
+            return Result.success("Searched files (${localMatches.size} local match(es) + Files app)")
+        }
+
+        val reply = if (localSummary.isNotBlank()) {
+            "Found in Assistant 89 / Downloads:\n$localSummary"
+        } else {
+            "No files matched \"$query\" in scoped workspace or Downloads."
+        }
+        deliverConversationalOutput("File search: $query", reply, "Files")
+        return Result.success("File search completed (${localMatches.size} match(es))")
+    }
+
+    private suspend fun handleInspectNotifications(filter: String, rawQuery: String): Result<String> {
+        val listenerActive = ServiceStatusHelper.isNotificationListenerEnabled(appContext)
+        val all = AssistantRuntimeHub.capturedNotifications.value
+        val normalizedFilter = filter.uppercase(Locale.US)
+        val filtered = if (normalizedFilter == "ALL" || normalizedFilter.isBlank()) {
+            all
+        } else {
+            all.filter {
+                it.category.contains(normalizedFilter, ignoreCase = true) ||
+                    it.appName.contains(normalizedFilter, ignoreCase = true) ||
+                    it.packageName.contains(normalizedFilter, ignoreCase = true)
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            val msg = if (!listenerActive) {
+                "Notification Access is inactive. Enable it in Setup so Assistant 89 can capture Calls, SMS, WhatsApp, Instagram, and YouTube notifications."
+            } else {
+                "No captured notifications match \"$normalizedFilter\" yet. New incoming notifications will appear in your Notification Kundli automatically."
+            }
+            deliverConversationalOutput(rawQuery, msg, "Kundli")
+            return if (listenerActive) Result.success(msg) else Result.failure(IllegalStateException(msg))
+        }
+
+        val lines = filtered.take(15).joinToString("\n") { n ->
+            "[${n.timestamp}] ${n.appName} (${n.category}) • ${n.sender.ifBlank { n.title }}: ${n.message.take(110)}"
+        }
+
+        val config = configRepo.currentConfig
+        val output = if (config.isReadyForGemini) {
+            geminiClient.generateConversationalReply(
+                apiKey = config.geminiApiKey,
+                candidateModels = config.orderedCandidateModels(),
+                userQuery = "Give a clean, crisp Notification Kundli summary for: \"$rawQuery\".\nCaptured Notifications:\n$lines",
+                screenSummary = "",
+                memoryContext = memoryRepo.buildMemoryPromptContext(),
+                history = emptyList()
+            ).getOrNull()?.text ?: "Notification Kundli (${filtered.size} items):\n$lines"
+        } else {
+            "Notification Kundli (${filtered.size} items):\n$lines"
+        }
+
+        deliverConversationalOutput(rawQuery, output, "Notification Kundli")
+        return Result.success("Inspected ${filtered.size} notification(s)")
+    }
+
+    private suspend fun handleToggleDeviceSetting(
+        setting: String,
+        desired: String,
+        accessibility: AssistantAccessibilityService?
+    ): Result<String> {
+        val norm = setting.uppercase(Locale.US)
+        if (norm == "TORCH") {
+            val desiredBool = when (desired.uppercase(Locale.US)) {
+                "ON" -> true
+                "OFF" -> false
+                else -> null
+            }
+            return PhoneSearchHelper.toggleTorch(appContext, desiredBool).fold(
+                onSuccess = { on ->
+                    val msg = "Flashlight turned ${if (on) "ON" else "OFF"}."
+                    deliverConversationalOutput("Flashlight $desired", msg, "Device Toggle")
+                    Result.success(msg)
+                },
+                onFailure = { err -> Result.failure(err) }
+            )
+        }
+
+        val quickKeywords = when (norm) {
+            "WIFI" -> listOf("internet", "wi-fi", "wifi")
+            "BLUETOOTH" -> listOf("bluetooth")
+            "HOTSPOT" -> listOf("hotspot", "mobile hotspot")
+            "AIRPLANE" -> listOf("airplane", "flight")
+            else -> listOf(norm.lowercase())
+        }
+
+        if (accessibility != null && accessibility.toggleQuickSettingTile(quickKeywords)) {
+            val msg = "Toggled $norm via Quick Settings."
+            deliverConversationalOutput("$norm toggle", msg, "Quick Settings")
+            return Result.success(msg)
+        }
+
+        // Settings Panel / Settings switch fallback
+        val settingsIntent = when (norm) {
+            "WIFI" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            "BLUETOOTH" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            "AIRPLANE" -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+            "HOTSPOT" -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            else -> Intent(Settings.ACTION_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        runCatching { appContext.startActivity(settingsIntent) }.onFailure { return Result.failure(it) }
+        delay(900L)
+
+        if (accessibility != null && accessibility.tapSettingsToggleSwitch(quickKeywords)) {
+            val msg = "Updated $norm toggle in Android Settings."
+            deliverConversationalOutput("$norm toggle", msg, "Settings")
+            return Result.success(msg)
+        }
+        return Result.success("Opened $norm panel/settings so you can confirm.")
+    }
+
+    private suspend fun handleAiToAiChat(
+        step: PlannedStep,
+        accessibility: AssistantAccessibilityService
+    ): Result<String> {
+        val target = step.target.uppercase(Locale.US)
+        val rawPrompt = step.payload.trim()
+        val config = configRepo.currentConfig
+
+        if (target == "META_AI") {
+            accessibility.waitForPackageReady(Constants.WHATSAPP_PACKAGES, 5_500L)
+            if (!accessibility.openWhatsAppContactChat("Meta AI")) {
+                return Result.failure(IllegalStateException("Could not open Meta AI chat inside WhatsApp."))
+            }
+        } else {
+            accessibility.waitForPackageReady(
+                setOf(Constants.PACKAGE_GEMINI_APP, Constants.PACKAGE_GOOGLE_APP),
+                5_500L
+            )
+        }
+
+        var messageToSend = if (config.isReadyForGemini) {
+            geminiClient.generateConversationalReply(
+                apiKey = config.geminiApiKey,
+                candidateModels = config.orderedCandidateModels(),
+                userQuery = "Write a short 1-sentence opening message to chat with $target based on user request: \"$rawPrompt\"",
+                screenSummary = "",
+                memoryContext = memoryRepo.buildMemoryPromptContext(),
+                history = emptyList()
+            ).getOrNull()?.text ?: "Hi! Let's brainstorm something interesting today."
+        } else {
+            "Hi! Tell me one interesting tech fact."
+        }
+
+        val transcript = mutableListOf<String>()
+        val turns = 2
+        for (turn in 1..turns) {
+            if (AssistantRuntimeHub.isAbortRequested()) break
+            AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.RUNNING, "AI-to-AI turn $turn/$turns…")
+
+            val sent = accessibility.sendMessageInActiveAiOrWhatsAppChat(messageToSend)
+            if (!sent) {
+                return if (transcript.isNotEmpty()) {
+                    Result.success("Completed ${transcript.size} AI turn(s)")
+                } else {
+                    Result.failure(IllegalStateException("Could not send message in $target chat."))
+                }
+            }
+            transcript.add("89: $messageToSend")
+
+            // Poll screen until partner AI finishes typing/responding
+            var latestReply = ""
+            var stableCount = 0
+            val pollStart = System.currentTimeMillis()
+            while (System.currentTimeMillis() - pollStart < 9_000L && !AssistantRuntimeHub.isAbortRequested()) {
+                delay(1_100L)
+                val candidate = accessibility.readLatestChatResponseOnScreen(ignoreSentText = messageToSend)
+                if (candidate.isNotBlank() && candidate == latestReply) {
+                    stableCount++
+                    if (stableCount >= 2) break
+                } else if (candidate.isNotBlank()) {
+                    latestReply = candidate
+                    stableCount = 0
+                }
+            }
+
+            if (latestReply.isNotBlank()) {
+                transcript.add("$target: $latestReply")
+            }
+
+            if (turn < turns && config.isReadyForGemini && latestReply.isNotBlank()) {
+                messageToSend = geminiClient.generateConversationalReply(
+                    apiKey = config.geminiApiKey,
+                    candidateModels = config.orderedCandidateModels(),
+                    userQuery = "Partner $target replied: \"$latestReply\". Reply naturally in 1 short sentence to keep the conversation flowing.",
+                    screenSummary = "",
+                    memoryContext = memoryRepo.buildMemoryPromptContext(),
+                    history = emptyList()
+                ).getOrNull()?.text ?: "That's cool! Tell me a little more."
+            }
+        }
+
+        val summary = transcript.joinToString("\n")
+        deliverConversationalOutput("AI-to-AI Chat ($target)", summary, target)
+        return Result.success("AI-to-AI chat finished (${transcript.size} messages)")
+    }
+
+    private suspend fun handleCodeAppAutomate(
+        step: PlannedStep,
+        accessibility: AssistantAccessibilityService
+    ): Result<String> {
+        val devApp = step.target.ifBlank { "Android Code Studio" }
+        val instruction = step.payload.ifBlank { "Helper.kt" }
+        val pkgs = resolveCandidatePackages(devApp).toSet()
+        if (pkgs.isNotEmpty()) {
+            accessibility.waitForPackageReady(pkgs, 5_500L)
+        }
+        val snap = accessibility.refreshScreenSnapshot()
+        val fileName = Regex("""([a-zA-Z0-9_-]+\.(?:kt|java|py|yml|yaml|json|js|ts|html|xml))""")
+            .find(instruction)?.groupValues?.getOrNull(1) ?: "AssistantCode.kt"
+
+        val lower = instruction.lowercase(Locale.getDefault())
+        // Tap folder or create button if visible
+        if (lower.contains("folder")) {
+            accessibility.tapElementByLabel("New Folder") ||
+                accessibility.tapElementByLabel("Create Folder") ||
+                accessibility.tapElementByLabel("Add")
+            delay(500L)
+        } else if (lower.contains("file") || lower.contains("create")) {
+            accessibility.tapElementByLabel("New File") ||
+                accessibility.tapElementByLabel("Create File") ||
+                accessibility.tapElementByLabel("+") ||
+                accessibility.tapElementByLabel("New")
+            delay(500L)
+            accessibility.typeIntoFocusedOrMatchingField(fileName, hintFilter = "name", append = false, submitAfter = true)
+            delay(650L)
+        }
+
+        val config = configRepo.currentConfig
+        val generatedCode = if (config.isReadyForGemini) {
+            geminiClient.generateCodeFileContent(
+                apiKey = config.geminiApiKey,
+                candidateModels = config.orderedCandidateModels(),
+                requestDescription = instruction,
+                fileName = fileName
+            ).getOrNull()?.text ?: defaultCodeTemplate(fileName, instruction)
+        } else {
+            defaultCodeTemplate(fileName, instruction)
+        }
+
+        val typedInEditor = accessibility.typeIntoFocusedOrMatchingField(
+            textToType = generatedCode,
+            hintFilter = "",
+            append = false,
+            submitAfter = false
+        )
+
+        // Also save local backup in Assistant89Code
+        runCatching {
+            val dir = appContext.getExternalFilesDir("Assistant89Code") ?: File(appContext.filesDir, "Assistant89Code")
+            if (!dir.exists()) dir.mkdirs()
+            val out = File(dir, fileName)
+            out.writeText(generatedCode)
+            AssistantRuntimeHub.setLastGeneratedFilePath(out.absolutePath)
+        }
+
+        return if (typedInEditor) {
+            deliverConversationalOutput(instruction, "Typed $fileName into $devApp editor.", "Code Studio")
+            Result.success("Automated $fileName inside $devApp")
+        } else {
+            deliverConversationalOutput(
+                instruction,
+                "Opened $devApp (${snap.elements.size} UI nodes) and saved backup $fileName in Assistant89Code.",
+                "Code Studio"
+            )
+            Result.success("Opened $devApp workspace & saved backup $fileName")
+        }
+    }
+
+    private suspend fun handlePlayLudoTurn(
+        step: PlannedStep,
+        accessibility: AssistantAccessibilityService
+    ): Result<String> {
+        accessibility.waitForPackageReady(setOf("com.ludo.king"), 5_000L)
+        val snap1 = accessibility.refreshScreenSnapshot()
+        val shot1 = ScreenVisionManager.captureScreenJpegBase64(appContext)
+        val config = configRepo.currentConfig
+
+        // Step A: Roll Dice (UI node -> Gemini Vision -> bottom center fallback)
+        var rolled = accessibility.tapElementByLabel("Roll") || accessibility.tapElementByLabel("Dice")
+        if (!rolled && shot1 != null && config.isReadyForGemini) {
+            val json = geminiClient.locateScreenPointWithVision(
+                apiKey = config.geminiApiKey,
+                candidateModels = config.orderedCandidateModels(),
+                goal = "Ludo dice button for the active player turn",
+                screenshotBase64 = shot1,
+                screenSummary = snap1.summaryText
+            ).getOrNull()?.text.orEmpty()
+            val pt = parseNormalizedPoint(json)
+            if (pt != null) {
+                rolled = accessibility.dispatchNormalizedTap(pt.first, pt.second)
+            }
+        }
+        if (!rolled) {
+            rolled = accessibility.dispatchNormalizedTap(0.50f, 0.82f)
+        }
+
+        if (!rolled) {
+            return Result.failure(IllegalStateException("Could not tap Ludo dice."))
+        }
+
+        delay(1_450L)
+
+        // Step B: Move highlighted token via Gemini Vision if available
+        val shot2 = ScreenVisionManager.captureScreenJpegBase64(appContext)
+        val snap2 = accessibility.refreshScreenSnapshot()
+        var movedToken = false
+        if (shot2 != null && config.isReadyForGemini) {
+            val json = geminiClient.locateScreenPointWithVision(
+                apiKey = config.geminiApiKey,
+                candidateModels = config.orderedCandidateModels(),
+                goal = "highlighted or movable Ludo player token piece on the board",
+                screenshotBase64 = shot2,
+                screenSummary = snap2.summaryText
+            ).getOrNull()?.text.orEmpty()
+            val pt = parseNormalizedPoint(json)
+            if (pt != null) {
+                movedToken = accessibility.dispatchNormalizedTap(pt.first, pt.second)
+            }
+        }
+
+        return Result.success(
+            if (movedToken) "Rolled Ludo dice and tapped movable token"
+            else "Rolled Ludo dice (tap token manually if turn auto-moved)"
+        )
+    }
+
+    private fun parseNormalizedPoint(rawJson: String): Pair<Float, Float>? {
+        return runCatching {
+            val clean = rawJson.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+            val s = clean.indexOf('{')
+            val e = clean.lastIndexOf('}')
+            if (s == -1 || e <= s) return null
+            val obj = JSONObject(clean.substring(s, e + 1))
+            val x = obj.optDouble("xRatio", -1.0).toFloat()
+            val y = obj.optDouble("yRatio", -1.0).toFloat()
+            if (x in 0.02f..0.98f && y in 0.02f..0.98f) x to y else null
+        }.getOrNull()
+    }
+
     private suspend fun handleMakeCall(
         step: PlannedStep,
         accessibility: AssistantAccessibilityService?
@@ -408,6 +962,16 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                 }
                 appContext.startActivity(dialIntent)
                 return Result.success("Opened Dialer for $cleanNumber")
+            }
+            if (ServiceStatusHelper.isContactsPermissionGranted(appContext) && contact.isNotBlank()) {
+                val matched = PhoneSearchHelper.searchContacts(appContext, contact, maxResults = 1).firstOrNull()
+                if (matched != null) {
+                    val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${matched.phoneNumber}")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appContext.startActivity(dialIntent)
+                    return Result.success("Opened Dialer for ${matched.displayName} (${matched.phoneNumber})")
+                }
             }
             val contactsIntent = Intent(Intent.ACTION_DIAL).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -503,7 +1067,6 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                 modelTag = "Code Studio"
             )
 
-            // Offer opening in external Code Studio / editor if available
             runCatching {
                 val uri = FileProvider.getUriForFile(
                     appContext,
@@ -590,12 +1153,10 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             accessibility.waitForPackageReady(pkgs, 6_000L)
         }
 
-        // First try accessibility text tap (works in Ludo King, menus, lobbies)
         if (accessibility.tapElementByLabel(actionHint)) {
             return Result.success("Tapped \"$actionHint\" in ${step.target}")
         }
 
-        // Safe coordinate fallback for Unity/Unreal game menus (Free Fire, BGMI, Car Games)
         val lower = actionHint.lowercase()
         val tapped = when {
             lower.contains("start") || lower.contains("play") -> accessibility.dispatchNormalizedTap(0.84f, 0.84f)
@@ -621,6 +1182,14 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
 
         val snap = AssistantAccessibilityService.instance?.refreshScreenSnapshot()
             ?: AssistantRuntimeHub.screenSnapshot.value
+        val screenshot = cachedRunScreenshotBase64 ?: run {
+            val lower = userPrompt.lowercase(Locale.getDefault())
+            if (lower.contains("screen") || lower.contains("see") || lower.contains("look") || snap.elements.size < 4) {
+                ScreenVisionManager.captureScreenJpegBase64(appContext)
+            } else {
+                null
+            }
+        }
         val history = AssistantRuntimeHub.getAssistantDialogHistorySnapshot()
 
         val result = geminiClient.generateConversationalReply(
@@ -628,7 +1197,9 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             candidateModels = config.orderedCandidateModels(),
             userQuery = userPrompt,
             screenSummary = snap.summaryText,
-            history = history
+            memoryContext = memoryRepo.buildMemoryPromptContext(),
+            history = history,
+            screenshotBase64 = screenshot
         )
 
         return result.fold(

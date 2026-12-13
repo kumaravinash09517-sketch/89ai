@@ -18,7 +18,8 @@ class CommandPlanner(
         command: String,
         apiKey: String,
         candidateModels: List<String>,
-        screenContextSummary: String = ""
+        screenContextSummary: String = "",
+        memoryContext: String = ""
     ): List<PlannedStep> {
         val clean = command.trim()
         if (clean.isBlank()) return emptyList()
@@ -28,7 +29,12 @@ class CommandPlanner(
 
         if (apiKey.isNotBlank()) {
             val screenBlock = if (screenContextSummary.isNotBlank()) {
-                "Current Foreground Screen:\n${screenContextSummary.take(1100)}\n"
+                "Current Foreground Screen:\n${screenContextSummary.take(1500)}\n"
+            } else {
+                ""
+            }
+            val memoryBlock = if (memoryContext.isNotBlank()) {
+                "User Memory & Profile:\n$memoryContext\n"
             } else {
                 ""
             }
@@ -36,11 +42,12 @@ class CommandPlanner(
             val prompt = """
                 Plan this Android Assistant 89 request into an ordered JSON array of steps.
                 User request: "$clean"
-                $screenBlock
+                $memoryBlock$screenBlock
                 Allowed "action" values ONLY:
-                - OPEN_APP (target: app name like "YouTube", "WhatsApp", "Instagram", "Facebook", "Chrome", "Play Store", "Calendar", "Maps", "GitHub", "Free Fire", "BGMI", "Ludo King")
+                - OPEN_APP (target: app name like "YouTube", "WhatsApp", "Instagram", "Facebook", "Chrome", "Gemini", "Files", "Contacts", "Android Code Studio", "Ludo King", "Free Fire")
                 - WAIT_FOR_APP (target: app name or package, payload: timeout ms)
                 - INSPECT_SCREEN (target: question about screen or "")
+                - CAPTURE_SCREEN_VISION (target: visual question about screen or "")
                 - SEARCH_IN_APP (target: exact query)
                 - OPEN_CHANNEL_OR_RESULT (target: channel, contact, or result name)
                 - TAP_SUBSCRIBE (target: optional channel name)
@@ -48,7 +55,7 @@ class CommandPlanner(
                 - TAP_LIKE (target: "")
                 - POST_COMMENT (target: exact comment text like "ok" or "hi", OR "__GENERATE_COMEDY__")
                 - TAP_ELEMENT (target: visible button/menu/label text to tap)
-                - TYPE_TEXT (target: text to type, payload: optional field hint)
+                - TYPE_TEXT (target: text to type, payload: optional field hint or "APPEND|hint")
                 - SCROLL_SCREEN (target: "DOWN", "UP", "LEFT", or "RIGHT")
                 - GLOBAL_ACTION (target: "BACK", "HOME", "RECENTS", "NOTIFICATIONS", or "QUICK_SETTINGS")
                 - SEND_WHATSAPP_MESSAGE (target: contact name, payload: message text or "__GENERATE_AI__")
@@ -56,16 +63,25 @@ class CommandPlanner(
                 - MAKE_CALL (target: contact name or phone number, payload: "WHATSAPP_AUDIO", "WHATSAPP_VIDEO", "DIAL", "INSTAGRAM", or "FACEBOOK")
                 - START_WHATSAPP_CHAT_LOOP (target: contact name or "", payload: topic/tone)
                 - STOP_WHATSAPP_CHAT_LOOP (target: "")
+                - AI_TO_AI_CHAT (target: "META_AI" or "GEMINI_APP" or contact name, payload: topic or turns e.g. "2|topic")
                 - WEB_SEARCH (target: search query for Google/Chrome)
                 - OPEN_SETTINGS (target: "WIFI", "BLUETOOTH", "OVERLAY", "ACCESSIBILITY", "NOTIFICATIONS", "LOCATION", "APPS", "DISPLAY", "BATTERY", or "MAIN")
+                - TOGGLE_DEVICE_SETTING (target: "WIFI", "BLUETOOTH", "HOTSPOT", "AIRPLANE", or "TORCH", payload: "ON", "OFF", or "TOGGLE")
+                - SEARCH_CONTACTS (target: contact name or phone query)
+                - SEARCH_FILES (target: filename or folder name, payload: optional action "OPEN" or "SUMMARIZE")
+                - INSPECT_NOTIFICATIONS (target: optional filter like "ALL", "WHATSAPP", "CALLS", "SMS", "INSTAGRAM", "YOUTUBE", payload: user prompt)
+                - SAVE_MEMORY (target: fact to remember permanently)
+                - RECALL_MEMORY (target: query about user identity/memory)
                 - CREATE_CODE_FILE (target: filename e.g. "Helper.kt" or "build-apk.yml", payload: code instructions)
+                - CODE_APP_AUTOMATE (target: dev app name like "Android Code Studio" or "Termux", payload: folder/file/code instruction)
                 - CHECK_UTILITY_INFO (target: "WEATHER", "CALENDAR", "LOCATION", "TIME", or "DEVICE", payload: extra query)
                 - GAME_INTERACT (target: game name or button e.g. "Start", payload: tap/swipe instruction)
+                - PLAY_LUDO_TURN (target: goal e.g. "Roll dice and move token")
                 - ANSWER_CONVERSATION (target: user question/prompt to answer conversationally)
                 - WAIT (target: milliseconds e.g. "1200")
 
                 Rules:
-                1. If user is asking a general question, advice, coding question, or asking about the current screen, use ANSWER_CONVERSATION (or INSPECT_SCREEN then ANSWER_CONVERSATION).
+                1. If user is asking a general question, advice, coding question, or asking about the current screen, use ANSWER_CONVERSATION (or CAPTURE_SCREEN_VISION + ANSWER_CONVERSATION for visual/game/unlabeled screens).
                 2. For multi-step app tasks, include OPEN_APP followed by exact in-app steps.
                 3. Output ONLY a valid JSON array with keys: "action", "label", "target", "payload".
             """.trimIndent()
@@ -76,7 +92,7 @@ class CommandPlanner(
                 systemInstruction = "You are Assistant 89's ultra-fast Android screen-aware planner. Output valid JSON array ONLY.",
                 contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(text = prompt)))),
                 temperature = 0.1,
-                maxOutputTokens = 750,
+                maxOutputTokens = 820,
                 responseMimeType = "application/json"
             )
 
@@ -115,10 +131,18 @@ class CommandPlanner(
                 listOf(makeStep(1, StepActionType.SCROLL_SCREEN, "Scroll down", target = "DOWN"))
             lower == "scroll up" ->
                 listOf(makeStep(1, StepActionType.SCROLL_SCREEN, "Scroll up", target = "UP"))
-            lower.contains("what is on screen") || lower.contains("what's on my screen") ||
-                lower.contains("inspect screen") || lower.contains("read screen") ->
+            lower.contains("see screen") || lower.contains("look at screen") ||
+                lower.contains("screen vision") || lower.contains("capture screen") ||
+                lower.contains("read screen visually") ->
                 listOf(
-                    makeStep(1, StepActionType.INSPECT_SCREEN, "Inspect current screen", target = command),
+                    makeStep(1, StepActionType.CAPTURE_SCREEN_VISION, "Capture visual screenshot", target = command),
+                    makeStep(2, StepActionType.ANSWER_CONVERSATION, "Analyze visual screen", target = command)
+                )
+            lower.contains("what is on screen") || lower.contains("what's on my screen") ||
+                lower.contains("what is on my screen") || lower.contains("inspect screen") ||
+                lower.contains("read screen") ->
+                listOf(
+                    makeStep(1, StepActionType.INSPECT_SCREEN, "Inspect full multi-window UI", target = command),
                     makeStep(2, StepActionType.ANSWER_CONVERSATION, "Explain current screen", target = command)
                 )
             else -> null
@@ -165,6 +189,151 @@ class CommandPlanner(
         }
 
         quickImmediateRoute(command)?.let { return it }
+
+        // 0A. Persistent User Memory (Remember / Recall Identity)
+        if (lower.startsWith("remember that ") || lower.startsWith("remember ") ||
+            lower.startsWith("save memory ") || lower.startsWith("note that ") ||
+            lower.contains("my name is ") || lower.contains("mera naam ")
+        ) {
+            val fact = command
+                .replace(Regex("""(?i)^(?:remember\s+that|remember|save\s+memory|note\s+that)\s+"""), "")
+                .trim()
+            add(
+                StepActionType.SAVE_MEMORY,
+                "Save memory: ${fact.take(40)}",
+                target = fact.ifBlank { command },
+                payload = command
+            )
+            return steps
+        }
+
+        if (lower.contains("who am i") || lower.contains("what is my name") ||
+            lower.contains("what do you remember") || lower.contains("recall memory") ||
+            lower.contains("mera naam kya") || lower.contains("my profile")
+        ) {
+            add(StepActionType.RECALL_MEMORY, "Recall user memory & profile", target = command)
+            return steps
+        }
+
+        // 0B. Universal Notification Inspector ("Kundli")
+        if (lower.contains("notification kundli") || lower.contains("kundli") ||
+            lower.contains("read notifications") || lower.contains("check notifications") ||
+            lower.contains("all notifications") || lower.contains("recent notifications") ||
+            lower.contains("missed call")
+        ) {
+            val filter = when {
+                lower.contains("whatsapp") -> "WHATSAPP"
+                lower.contains("call") -> "CALL"
+                lower.contains("sms") || lower.contains("message") -> "SMS"
+                lower.contains("instagram") -> "INSTAGRAM"
+                lower.contains("facebook") -> "FACEBOOK"
+                lower.contains("youtube") -> "YOUTUBE"
+                else -> "ALL"
+            }
+            add(
+                StepActionType.INSPECT_NOTIFICATIONS,
+                "Inspect Notification Kundli ($filter)",
+                target = filter,
+                payload = command
+            )
+            return steps
+        }
+
+        // 0C. AI-to-AI Chat (WhatsApp Meta AI or Gemini App)
+        if (lower.contains("meta ai") || lower.contains("gemini app") || lower.contains("ai to ai") ||
+            lower.contains("talk to gemini") || lower.contains("chat with gemini")
+        ) {
+            val targetAi = if (lower.contains("gemini")) "GEMINI_APP" else "META_AI"
+            val openTarget = if (targetAi == "GEMINI_APP") "Gemini" else "WhatsApp"
+            add(StepActionType.OPEN_APP, "Open $openTarget", target = openTarget)
+            add(
+                StepActionType.AI_TO_AI_CHAT,
+                "Start AI-to-AI chat with $targetAi",
+                target = targetAi,
+                payload = command
+            )
+            return steps
+        }
+
+        // 0D. Contacts Search
+        if (lower.contains("find contact") || lower.contains("search contact") ||
+            lower.contains("contact number") || lower.contains("phone number of") ||
+            lower.contains("number of ")
+        ) {
+            val query = extractAfterKeywords(
+                command,
+                listOf("find contact ", "search contact ", "phone number of ", "number of ", "contact ")
+            ).ifBlank { command }
+            add(StepActionType.SEARCH_CONTACTS, "Search contacts for \"$query\"", target = query)
+            return steps
+        }
+
+        // 0E. Files & Folders Search / Read
+        if (lower.contains("find file") || lower.contains("search file") ||
+            lower.contains("find folder") || lower.contains("open folder") ||
+            lower.contains("search files") || lower.contains("check downloads") ||
+            lower.contains("file manager") || lower.contains("list files")
+        ) {
+            val query = extractAfterKeywords(
+                command,
+                listOf("find file ", "search file ", "find folder ", "open folder ", "file ", "folder ")
+            ).ifBlank { "" }
+            val mode = if (lower.contains("summarize") || lower.contains("read")) "SUMMARIZE" else "OPEN"
+            add(StepActionType.SEARCH_FILES, "Search files/folders${if (query.isNotBlank()) " \"$query\"" else ""}", target = query, payload = mode)
+            return steps
+        }
+
+        // 0F. Android Code Studio / AIDE / Spck / Termux Automation
+        if (lower.contains("code studio") || lower.contains("aide") ||
+            lower.contains("spck") || lower.contains("termux")
+        ) {
+            val devApp = when {
+                lower.contains("termux") -> "Termux"
+                lower.contains("spck") -> "io.spck"
+                lower.contains("aide") -> "AIDE"
+                else -> "Android Code Studio"
+            }
+            add(StepActionType.OPEN_APP, "Open $devApp", target = devApp)
+            add(
+                StepActionType.CODE_APP_AUTOMATE,
+                "Automate workspace in $devApp",
+                target = devApp,
+                payload = command
+            )
+            return steps
+        }
+
+        // 0G. Quick Device Toggles (Wi-Fi, Bluetooth, Hotspot, Airplane/Flight Mode, Flashlight/Torch)
+        val hasToggleVerb = lower.contains("turn on") || lower.contains("turn off") ||
+            lower.contains("switch on") || lower.contains("switch off") ||
+            lower.contains("enable ") || lower.contains("disable ") || lower.contains("toggle ")
+        if ((hasToggleVerb || lower.contains("flashlight") || lower.contains("torch") ||
+                lower.contains("hotspot") || lower.contains("flight mode") || lower.contains("airplane mode")) &&
+            !lower.contains("settings")
+        ) {
+            val setting = when {
+                lower.contains("wifi") || lower.contains("wi-fi") -> "WIFI"
+                lower.contains("bluetooth") -> "BLUETOOTH"
+                lower.contains("hotspot") -> "HOTSPOT"
+                lower.contains("airplane") || lower.contains("flight") -> "AIRPLANE"
+                lower.contains("flashlight") || lower.contains("torch") -> "TORCH"
+                else -> ""
+            }
+            if (setting.isNotBlank()) {
+                val desired = when {
+                    lower.contains("turn off") || lower.contains("switch off") || lower.contains("disable") || lower.contains(" off") -> "OFF"
+                    lower.contains("turn on") || lower.contains("switch on") || lower.contains("enable") || lower.contains(" on") -> "ON"
+                    else -> "TOGGLE"
+                }
+                add(
+                    StepActionType.TOGGLE_DEVICE_SETTING,
+                    "$desired $setting",
+                    target = setting,
+                    payload = desired
+                )
+                return steps
+            }
+        }
 
         // 1. WhatsApp continuous loop
         if ((lower.contains("whatsapp") || lower.contains("chat loop") || lower.contains("auto reply") || lower.contains("auto-reply")) &&
@@ -279,7 +448,7 @@ class CommandPlanner(
             return steps
         }
 
-        // 6. Chrome / Google Web Search / APK Search (prioritized when user explicitly names Chrome/Google)
+        // 6. Chrome / Google Web Search / APK Search
         if (lower.contains("chrome") || lower.contains("google search") || lower.startsWith("search google") ||
             lower.contains("search on google") || lower.contains("apk")
         ) {
@@ -304,21 +473,27 @@ class CommandPlanner(
             return steps
         }
 
-        // 8. Games (Free Fire, PUBG/BGMI, Ludo King, Car Games)
+        // 8. Games (Ludo Turn Play, Free Fire, PUBG/BGMI, Car Games)
+        if (lower.contains("ludo") || lower.contains("roll dice") || lower.contains("ludo turn")) {
+            if (lower.contains("open") || lower.contains("ludo king")) {
+                add(StepActionType.OPEN_APP, "Open Ludo King", target = "Ludo King")
+            }
+            add(StepActionType.PLAY_LUDO_TURN, "Play Ludo turn (roll dice & move token)", target = command)
+            return steps
+        }
+
         if (lower.contains("free fire") || lower.contains("freefire") ||
-            lower.contains("pubg") || lower.contains("bgmi") ||
-            lower.contains("ludo") || lower.contains("car game")
+            lower.contains("pubg") || lower.contains("bgmi") || lower.contains("car game")
         ) {
             val gameName = when {
                 lower.contains("free fire") || lower.contains("freefire") -> "Free Fire"
                 lower.contains("bgmi") -> "BGMI"
                 lower.contains("pubg") -> "PUBG"
-                lower.contains("ludo") -> "Ludo King"
                 else -> "Car Game"
             }
             add(StepActionType.OPEN_APP, "Open $gameName", target = gameName)
             val gameTap = extractAfterKeywords(command, listOf("tap ", "click ", "press ", "play "))
-            if (gameTap.isNotBlank() || lower.contains("start") || lower.contains("roll")) {
+            if (gameTap.isNotBlank() || lower.contains("start")) {
                 add(
                     StepActionType.GAME_INTERACT,
                     "Interact in $gameName",
@@ -409,11 +584,25 @@ class CommandPlanner(
             add(StepActionType.POST_COMMENT, label, target = commentTarget, payload = searchQuery)
         }
 
-        // Generic tap / scroll inside current screen
+        // Generic tap / type / scroll inside current screen
         if (steps.isEmpty() && (lower.startsWith("tap ") || lower.startsWith("click ") || lower.startsWith("press "))) {
             val tapLabel = extractAfterKeywords(command, listOf("tap ", "click ", "press "))
             if (tapLabel.isNotBlank()) {
                 add(StepActionType.TAP_ELEMENT, "Tap \"$tapLabel\"", target = tapLabel)
+                return steps
+            }
+        }
+
+        if (steps.isEmpty() && (lower.startsWith("type ") || lower.startsWith("write ") || lower.startsWith("append "))) {
+            val append = lower.startsWith("append ")
+            val toType = extractQuotedOrAfter(command, listOf("type ", "write ", "append "))
+            if (toType.isNotBlank()) {
+                add(
+                    StepActionType.TYPE_TEXT,
+                    "${if (append) "Append" else "Type"} \"$toType\"",
+                    target = toType,
+                    payload = if (append) "APPEND" else ""
+                )
                 return steps
             }
         }

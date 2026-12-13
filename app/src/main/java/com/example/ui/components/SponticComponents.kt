@@ -29,14 +29,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -56,12 +59,17 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.config.Constants
 import com.example.data.ConversationMessage
+import com.example.data.UserProfileMemory
 import com.example.ui.DashboardUiState
 import com.example.ui.ModelDiscoveryState
 import com.example.ui.theme.SponticCyan
@@ -603,39 +612,51 @@ fun MultiStepCommandCard(
             ) {
                 AssistChip(
                     onClick = {
+                        onSampleSelected("Read my notification kundli")
+                    },
+                    label = { Text("Notification Kundli") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Chat with Meta AI on WhatsApp")
+                    },
+                    label = { Text("Chat Meta AI") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Turn on Wi-Fi")
+                    },
+                    label = { Text("Toggle Wi-Fi") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Search files and check downloads")
+                    },
+                    label = { Text("Search Files") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Open Ludo King and roll dice")
+                    },
+                    label = { Text("Play Ludo Turn") }
+                )
+                AssistChip(
+                    onClick = {
                         onSampleSelected("Open YouTube, search AB Blogger, open channel, subscribe, play a short video, like and comment ok")
                     },
-                    label = { Text("YouTube AB Blogger Flow") }
+                    label = { Text("YouTube Flow") }
                 )
                 AssistChip(
                     onClick = {
                         onSampleSelected("Open WhatsApp and send hi to avinash Vishwakarma")
                     },
-                    label = { Text("WhatsApp Msg Avinash") }
+                    label = { Text("WhatsApp Avinash") }
                 )
                 AssistChip(
                     onClick = {
-                        onSampleSelected("Voice call Avinash Vishwakarma on WhatsApp")
+                        onSampleSelected("In Android Code Studio create Helper.kt")
                     },
-                    label = { Text("WhatsApp Call") }
-                )
-                AssistChip(
-                    onClick = {
-                        onSampleSelected("Create a Kotlin helper file AssistantHelper.kt")
-                    },
-                    label = { Text("Create Code File") }
-                )
-                AssistChip(
-                    onClick = {
-                        onSampleSelected("Open Chrome and search weather today")
-                    },
-                    label = { Text("Chrome Search") }
-                )
-                AssistChip(
-                    onClick = {
-                        onSampleSelected("Start WhatsApp auto reply loop")
-                    },
-                    label = { Text("Start WhatsApp Loop") }
+                    label = { Text("Code Studio") }
                 )
             }
         }
@@ -946,3 +967,193 @@ private fun InlineStatusBanner(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun UserMemoryProfileCard(
+    userMemory: UserProfileMemory,
+    nameInput: String,
+    addressInput: String,
+    locationInput: String,
+    bioInput: String,
+    newFactInput: String,
+    onNameChanged: (String) -> Unit,
+    onAddressChanged: (String) -> Unit,
+    onLocationChanged: (String) -> Unit,
+    onBioChanged: (String) -> Unit,
+    onNewFactChanged: (String) -> Unit,
+    onSaveProfile: () -> Unit,
+    onAddFact: () -> Unit,
+    onRemoveFact: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Person, contentDescription = null, tint = SponticCyan)
+                    Column {
+                        Text(
+                            text = "User Memory & Profile",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${userMemory.preferredAddress} • ${userMemory.customFacts.size} facts saved",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SponticCyan
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_toggle_memory_editor")
+                ) {
+                    Text(if (expanded) "Collapse" else "Edit")
+                }
+            }
+
+            if (expanded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = onNameChanged,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("input_memory_name"),
+                        label = { Text("Name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    OutlinedTextField(
+                        value = addressInput,
+                        onValueChange = onAddressChanged,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("input_memory_address"),
+                        label = { Text("Call Me") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = locationInput,
+                    onValueChange = onLocationChanged,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_memory_location"),
+                    label = { Text("Location / City (Optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                OutlinedTextField(
+                    value = bioInput,
+                    onValueChange = onBioChanged,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_memory_bio"),
+                    label = { Text("Bio & Preferences") },
+                    minLines = 2,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Button(
+                    onClick = onSaveProfile,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_save_memory_profile"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SponticCyan,
+                        contentColor = Color(0xFF07131E)
+                    )
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save Identity & Memory", fontWeight = FontWeight.Bold)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newFactInput,
+                        onValueChange = onNewFactChanged,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("input_memory_fact"),
+                        label = { Text("Add persistent fact") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    OutlinedButton(
+                        onClick = onAddFact,
+                        modifier = Modifier
+                            .height(52.dp)
+                            .testTag("btn_add_memory_fact"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "Add memory fact")
+                    }
+                }
+            }
+
+            if (userMemory.customFacts.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    userMemory.customFacts.take(8).forEachIndexed { idx, fact ->
+                        AssistChip(
+                            onClick = { onRemoveFact(idx) },
+                            label = {
+                                Text(
+                                    text = fact,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remove fact",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

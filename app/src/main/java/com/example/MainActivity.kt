@@ -67,6 +67,7 @@ import com.example.ui.components.MultiStepCommandCard
 import com.example.ui.components.PermissionsSetupSection
 import com.example.ui.components.SponticBrandHeader
 import com.example.ui.components.StepExecutionAndLogSection
+import com.example.ui.components.UserMemoryProfileCard
 import com.example.ui.components.WhatsAppLoopCard
 import com.example.ui.theme.Assistant89Theme
 import com.example.voice.VoiceCommandController
@@ -141,6 +142,12 @@ fun Assistant89App(viewModel: AssistantViewModel) {
         }
     }
 
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissionStates()
+    }
+
     val postNotificationsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
@@ -166,6 +173,18 @@ fun Assistant89App(viewModel: AssistantViewModel) {
             }
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val onRequestContacts: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        } else {
+            viewModel.refreshPermissionStates()
         }
     }
 
@@ -226,6 +245,7 @@ fun Assistant89App(viewModel: AssistantViewModel) {
                     uiState = uiState,
                     viewModel = viewModel,
                     onMicClick = onRequestMic,
+                    onRequestContactsPermission = onRequestContacts,
                     onOpenOverlaySettings = { ServiceStatusHelper.openOverlaySettings(context) },
                     onOpenAccessibilitySettings = { ServiceStatusHelper.openAccessibilitySettings(context) },
                     onOpenNotificationSettings = { ServiceStatusHelper.openNotificationListenerSettings(context) },
@@ -243,6 +263,7 @@ private fun TabContentContainer(
     uiState: DashboardUiState,
     viewModel: AssistantViewModel,
     onMicClick: () -> Unit,
+    onRequestContactsPermission: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -292,6 +313,22 @@ private fun TabContentContainer(
                             viewModel.onCommandInputChanged(sample)
                         }
                     )
+                    UserMemoryProfileCard(
+                        userMemory = uiState.userMemory,
+                        nameInput = uiState.form.memoryNameInput,
+                        addressInput = uiState.form.memoryAddressInput,
+                        locationInput = uiState.form.memoryLocationInput,
+                        bioInput = uiState.form.memoryBioInput,
+                        newFactInput = uiState.form.newFactInput,
+                        onNameChanged = viewModel::onMemoryNameChanged,
+                        onAddressChanged = viewModel::onMemoryAddressChanged,
+                        onLocationChanged = viewModel::onMemoryLocationChanged,
+                        onBioChanged = viewModel::onMemoryBioChanged,
+                        onNewFactChanged = viewModel::onNewFactChanged,
+                        onSaveProfile = viewModel::saveUserProfile,
+                        onAddFact = viewModel::addCustomMemoryFact,
+                        onRemoveFact = viewModel::removeMemoryFact
+                    )
                     GeminiDirectConfigCard(
                         apiKeyInput = uiState.form.apiKeyInput,
                         showApiKey = uiState.form.showApiKey,
@@ -322,6 +359,8 @@ private fun TabContentContainer(
                         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onOpenNotificationSettings = onOpenNotificationSettings,
                         onRequestMicPermission = onMicClick,
+                        onRequestContactsPermission = onRequestContactsPermission,
+                        onRequestScreenVision = viewModel::requestScreenVisionCapture,
                         onRequestNotificationPermission = onRequestPostNotifications
                     )
                 }
@@ -331,7 +370,9 @@ private fun TabContentContainer(
                         overlayStatusText = uiState.serviceStatus.overlayStatusText,
                         screenSnapshot = uiState.screenSnapshot,
                         steps = uiState.stepQueue,
+                        capturedNotifications = uiState.capturedNotifications,
                         logs = uiState.logs,
+                        onClearNotifications = viewModel::clearCapturedNotifications,
                         onClearLogs = viewModel::clearLogs,
                         onResetChats = viewModel::clearConversationHistory
                     )

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.config.Constants
 import com.example.data.SecureConfigRepository
+import com.example.data.UserMemoryRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,7 +27,12 @@ class ExampleRobolectricTest {
             .edit()
             .clear()
             .commit()
+        context.getSharedPreferences(Constants.MEMORY_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         SecureConfigRepository.getInstance(context).refreshFromPrefs()
+        UserMemoryRepository.getInstance(context).refreshFromPrefs()
     }
 
     @Test
@@ -62,5 +68,26 @@ class ExampleRobolectricTest {
         assertFalse(updated.orderedCandidateModels().contains("gemini-2.5-flash"))
         assertTrue(updated.orderedCandidateModels().all { Constants.isModernGeminiModel(it) })
         assertTrue(updated.orderedCandidateModels().containsAll(Constants.FALLBACK_MODEL_PRIORITY))
+    }
+
+    @Test
+    fun `user memory persists Avinash default identity facts and task history`() {
+        val memRepo = UserMemoryRepository.getInstance(context)
+        val initial = memRepo.currentMemory
+        assertEquals("Avinash", initial.userName)
+        assertEquals("Avinash sir", initial.preferredAddress)
+
+        memRepo.updateProfile("Avinash", "Avinash sir", "Lucknow, India", "Android Developer")
+        memRepo.rememberFact("Prefers concise Hinglish replies")
+        memRepo.recordTaskMemory("Read notification kundli")
+
+        val prompt = memRepo.buildMemoryPromptContext()
+        assertTrue(prompt.contains("Avinash sir"))
+        assertTrue(prompt.contains("Lucknow, India"))
+        assertTrue(prompt.contains("Prefers concise Hinglish replies"))
+        assertTrue(prompt.contains("Read notification kundli"))
+
+        memRepo.removeFact(0)
+        assertTrue(memRepo.currentMemory.customFacts.isEmpty())
     }
 }
