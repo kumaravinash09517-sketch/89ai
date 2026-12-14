@@ -401,6 +401,96 @@ class GeminiDirectClient {
         )
     }
 
+    suspend fun generateSocialPostContent(
+        apiKey: String,
+        candidateModels: List<String>,
+        platform: String,
+        topicOrStyle: String,
+        memoryContext: String = ""
+    ): Result<GeminiResult> {
+        val prompt = buildString {
+            append("Write one expressive, original, share-ready social media post or comment for $platform. ")
+            append("Topic/Style: ${topicOrStyle.ifBlank { "heartfelt Shayari / inspirational post" }}. ")
+            append("Match Hindi, Hinglish, or English naturally as requested. Keep under 45 words, no wrapping quotes.")
+            if (memoryContext.isNotBlank()) {
+                append("\nUser Context:\n").append(memoryContext.take(600))
+            }
+        }
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = "You write authentic, emotional, engaging social captions, Shayari, and comments ready to paste.",
+            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(text = prompt)))),
+            temperature = 0.85,
+            maxOutputTokens = 160
+        )
+    }
+
+    suspend fun analyzeFollowerInsights(
+        apiKey: String,
+        candidateModels: List<String>,
+        platform: String,
+        screenSummary: String,
+        screenshotBase64: String? = null
+    ): Result<GeminiResult> {
+        val prompt = """
+            Inspect this $platform profile / insights / dashboard screen data.
+            Extract ONLY what is genuinely visible: follower count, following count, post count, views/reach, and any follower growth percentage or trend.
+            If follower growth or insights metrics are NOT visible on the current screen, clearly say what is visible and what screen to open next (e.g., Professional dashboard / Insights) instead of guessing numbers.
+            Respond in 2-4 clear sentences.
+
+            Screen UI Text:
+            ${screenSummary.take(2600)}
+        """.trimIndent()
+        val parts = mutableListOf(GeminiPart(text = prompt))
+        if (!screenshotBase64.isNullOrBlank()) {
+            parts.add(GeminiPart(inlineData = GeminiInlineData("image/jpeg", screenshotBase64)))
+        }
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = "Report exact visible social metrics accurately without fabricating numbers.",
+            contents = listOf(GeminiContent(role = "user", parts = parts)),
+            temperature = 0.2,
+            maxOutputTokens = 260
+        )
+    }
+
+    suspend fun recognizeUserFromCameraFrame(
+        apiKey: String,
+        candidateModels: List<String>,
+        frameBase64: String,
+        detectedFaceCount: Int,
+        memoryContext: String
+    ): Result<GeminiResult> {
+        val prompt = buildString {
+            append("You are Assistant 89 greeting the user through their device camera. ")
+            append("On-device face detector spotted $detectedFaceCount face(s). ")
+            append("Look at this frame naturally and greet them warmly in 1-2 short friendly sentences. ")
+            append("Mention if you see a person, expression, lighting, or if the camera view appears dark/blocked. ")
+            if (memoryContext.isNotBlank()) {
+                append("If saved user memory has their name/preferences, address them by name naturally.\n")
+                append(memoryContext.take(700))
+            }
+        }
+        return generateWithFallback(
+            apiKey = apiKey,
+            candidateModels = candidateModels,
+            systemInstruction = "Be a warm, respectful, perceptive AI companion greeting the user.",
+            contents = listOf(
+                GeminiContent(
+                    role = "user",
+                    parts = listOf(
+                        GeminiPart(text = prompt),
+                        GeminiPart(inlineData = GeminiInlineData("image/jpeg", frameBase64))
+                    )
+                )
+            ),
+            temperature = 0.6,
+            maxOutputTokens = 160
+        )
+    }
+
     companion object {
         fun rankDiscoveredModels(models: List<String>): List<String> {
             fun score(name: String): Int {

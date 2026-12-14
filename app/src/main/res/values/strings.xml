@@ -24,6 +24,10 @@
     <string name="btn_grant_contacts">Contacts Access</string>
     <string name="btn_enable_screen_vision">Screen Capture Vision</string>
     <string name="btn_grant_notifications">Post Notifications</string>
+    <string name="btn_grant_camera">Camera Access</string>
+    <string name="btn_grant_files_saf">Storage &amp; Folders (SAF)</string>
+    <string name="btn_open_battery_settings">Battery Optimization</string>
+    <string name="btn_open_app_details">All App Permissions</string>
 
     <string name="btn_launch_overlay">Launch Floating Overlay</string>
     <string name="btn_hide_overlay">Hide Floating Overlay</string>

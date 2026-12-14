@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.config.Constants
 import com.example.data.AssistantRuntimeHub
+import com.example.data.AvatarExpression
 import com.example.data.LogLevel
 import com.example.data.PhoneSearchHelper
 import com.example.data.PlannedStep
@@ -20,7 +21,9 @@ import com.example.data.UserMemoryRepository
 import com.example.network.GeminiDirectClient
 import com.example.service.AssistantAccessibilityService
 import com.example.service.ServiceStatusHelper
+import com.example.vision.CameraFaceRecognizer
 import com.example.vision.ScreenVisionManager
+import com.example.voice.VoiceCommandController
 import com.example.voice.VoiceReplySpeaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,16 +66,36 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
         continuousCycleListener = listener
     }
 
-    fun executeCommand(rawCommand: String) {
-        val command = rawCommand.trim()
+    fun executeCommand(rawCommand: String, manualTrigger: Boolean = true) {
+        val guardEnabled = configRepo.currentConfig.wakePhraseGuardEnabled
+        val (accepted, cleanedCommand) = VoiceCommandController.applyWakePhraseGuard(
+            rawCommand = rawCommand,
+            guardEnabled = guardEnabled,
+            manualTrigger = manualTrigger
+        )
+        if (!accepted) {
+            AssistantRuntimeHub.setOverlayStatus("Wake guard active • say \"Hey Assistant\" + command")
+            if (configRepo.currentConfig.continuousVoiceMode) {
+                continuousCycleListener?.invoke()
+            }
+            return
+        }
+        val command = cleanedCommand.trim()
         if (command.isBlank()) return
 
         activeJob?.cancel()
         AssistantRuntimeHub.resetAbort()
         cachedRunScreenshotBase64 = null
 
+        val lowerCmd = command.lowercase(Locale.getDefault())
+        val isGreeting = lowerCmd == "hi" || lowerCmd == "hello" || lowerCmd == "namaste" ||
+            lowerCmd.startsWith("hi ") || lowerCmd.startsWith("hello ") || lowerCmd.startsWith("hey ")
+
         activeJob = scope.launch {
             AssistantRuntimeHub.setExecutingSteps(true)
+            AssistantRuntimeHub.setAvatarExpression(
+                if (isGreeting) AvatarExpression.GREETING_WAVE else AvatarExpression.THINKING_WORKING
+            )
             AssistantRuntimeHub.setOverlayStatus("Inspecting full screen & planning…")
             AssistantRuntimeHub.addLog(LogLevel.INFO, "Command Received", command)
 
@@ -92,20 +115,25 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
 
             if (steps.isEmpty()) {
                 AssistantRuntimeHub.setExecutingSteps(false)
+                AssistantRuntimeHub.setAvatarExpression(AvatarExpression.EMPHATIC_ALERT)
                 AssistantRuntimeHub.setOverlayStatus("Could not understand command")
                 AssistantRuntimeHub.addLog(
                     LogLevel.WARNING,
                     "No Executable Steps",
-                    "Try a question or multi-step command (Vision, Notifications Kundli, Contacts, Files, Toggles, WhatsApp, YouTube, Code, or Ludo)."
+                    "Try a question or multi-step command (Vision, Camera, Notifications Kundli, Social, Calls, WhatsApp, YouTube, Code, or Ludo)."
                 )
                 return@launch
             }
 
             AssistantRuntimeHub.setPlannedSteps(steps)
+            var anyFailed = false
 
             for (step in steps) {
                 if (AssistantRuntimeHub.isAbortRequested()) break
 
+                if (!isGreeting || step.index > 1) {
+                    AssistantRuntimeHub.setAvatarExpression(AvatarExpression.THINKING_WORKING)
+                }
                 AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.RUNNING, "Inspecting screen readiness…")
                 AssistantRuntimeHub.setOverlayStatus("Step ${step.index}/${steps.size}: ${step.label}")
 
@@ -115,9 +143,11 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                     AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.DONE, detail)
                     AssistantRuntimeHub.addLog(LogLevel.SUCCESS, "Step ${step.index}: ${step.label}", detail)
                 } else {
+                    anyFailed = true
                     val reason = result.exceptionOrNull()?.message ?: "Step failed"
                     AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.FAILED, reason)
                     AssistantRuntimeHub.addLog(LogLevel.ERROR, "Step ${step.index} Failed", reason)
+                    AssistantRuntimeHub.setAvatarExpression(AvatarExpression.EMPHATIC_ALERT)
                 }
 
                 delay(380L)
@@ -127,10 +157,18 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             AssistantRuntimeHub.setExecutingSteps(false)
 
             if (AssistantRuntimeHub.isAbortRequested()) {
+                AssistantRuntimeHub.setAvatarExpression(AvatarExpression.IDLE)
                 AssistantRuntimeHub.setOverlayStatus("Execution stopped")
             } else {
                 memoryRepo.recordTaskMemory(command)
-                val summaryStatus = if (steps.size == 1 && steps.first().action == StepActionType.ANSWER_CONVERSATION) {
+                if (!anyFailed && !AssistantRuntimeHub.serviceStatus.value.isSpeakingTts) {
+                    AssistantRuntimeHub.setAvatarExpression(
+                        if (isGreeting) AvatarExpression.GREETING_WAVE else AvatarExpression.HAPPY_SUCCESS
+                    )
+                }
+                val summaryStatus = if (anyFailed) {
+                    "Finished with warnings • check Step Log"
+                } else if (steps.size == 1 && steps.first().action == StepActionType.ANSWER_CONVERSATION) {
                     "Replied • Ready"
                 } else {
                     "All ${steps.size} steps finished"
@@ -148,6 +186,7 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
         activeJob = null
         cachedRunScreenshotBase64 = null
         speaker.stop()
+        AssistantRuntimeHub.setAvatarExpression(AvatarExpression.IDLE)
         AssistantRuntimeHub.requestAbort()
         configRepo.setAutoReplyEnabled(false)
         AssistantRuntimeHub.clearPendingReplies()
@@ -171,6 +210,7 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             StepActionType.CHECK_UTILITY_INFO,
             StepActionType.CAPTURE_SCREEN_VISION,
             StepActionType.TOGGLE_DEVICE_SETTING,
+            StepActionType.CAMERA_RECOGNIZE_USER,
             StepActionType.ANSWER_CONVERSATION,
             StepActionType.WAIT
         )
@@ -419,6 +459,14 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             StepActionType.GAME_INTERACT -> handleGameInteraction(step, accessibility!!)
 
             StepActionType.PLAY_LUDO_TURN -> handlePlayLudoTurn(step, accessibility!!)
+
+            StepActionType.CAMERA_RECOGNIZE_USER -> handleCameraRecognizeUser(step)
+
+            StepActionType.WHATSAPP_BROADCAST -> handleWhatsAppBroadcast(step, accessibility!!)
+
+            StepActionType.HANDLE_CALL -> handleCallAction(step, accessibility!!)
+
+            StepActionType.SOCIAL_MEDIA_ACTION -> handleSocialMediaAction(step, accessibility!!)
 
             StepActionType.ANSWER_CONVERSATION -> handleConversation(step.target.ifBlank { step.label })
 
@@ -751,7 +799,9 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             "Hi! Tell me one interesting tech fact."
         }
 
+        val sentHistory = linkedSetOf<String>()
         val transcript = mutableListOf<String>()
+        var lastPartnerReply = ""
         val turns = 2
         for (turn in 1..turns) {
             if (AssistantRuntimeHub.isAbortRequested()) break
@@ -765,25 +815,17 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                     Result.failure(IllegalStateException("Could not send message in $target chat."))
                 }
             }
+            sentHistory.add(messageToSend)
             transcript.add("89: $messageToSend")
 
-            // Poll screen until partner AI finishes typing/responding
-            var latestReply = ""
-            var stableCount = 0
-            val pollStart = System.currentTimeMillis()
-            while (System.currentTimeMillis() - pollStart < 9_000L && !AssistantRuntimeHub.isAbortRequested()) {
-                delay(1_100L)
-                val candidate = accessibility.readLatestChatResponseOnScreen(ignoreSentText = messageToSend)
-                if (candidate.isNotBlank() && candidate == latestReply) {
-                    stableCount++
-                    if (stableCount >= 2) break
-                } else if (candidate.isNotBlank()) {
-                    latestReply = candidate
-                    stableCount = 0
-                }
-            }
+            // Poll screen using bounds-aware reader until partner finishes streaming a NEW incoming reply
+            val latestReply = accessibility.readIncomingPartnerReplyOnScreen(
+                ignoreSentTexts = sentHistory,
+                previousPartnerReply = lastPartnerReply
+            )
 
             if (latestReply.isNotBlank()) {
+                lastPartnerReply = latestReply
                 transcript.add("$target: $latestReply")
             }
 
@@ -802,6 +844,154 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
         val summary = transcript.joinToString("\n")
         deliverConversationalOutput("AI-to-AI Chat ($target)", summary, target)
         return Result.success("AI-to-AI chat finished (${transcript.size} messages)")
+    }
+
+    private suspend fun handleCameraRecognizeUser(step: PlannedStep): Result<String> {
+        val preferFront = !step.target.equals("BACK", ignoreCase = true)
+        val captureResult = CameraFaceRecognizer.captureSingleFrame(appContext, preferFront = preferFront)
+        val analysis = captureResult.getOrElse { err ->
+            val msg = err.message ?: "Camera capture failed."
+            deliverConversationalOutput(step.payload.ifBlank { "Camera recognition" }, msg, "Camera")
+            return Result.failure(err)
+        }
+
+        val config = configRepo.currentConfig
+        val memory = memoryRepo.buildMemoryPromptContext()
+        val reply = if (config.isReadyForGemini) {
+            geminiClient.recognizeUserFromCameraFrame(
+                apiKey = config.geminiApiKey,
+                candidateModels = config.orderedCandidateModels(),
+                frameBase64 = analysis.bitmapBase64,
+                detectedFaceCount = analysis.faceCount,
+                memoryContext = memory
+            ).getOrNull()?.text
+        } else {
+            null
+        } ?: if (analysis.faceCount > 0) {
+            AssistantRuntimeHub.setAvatarExpression(AvatarExpression.GREETING_WAVE)
+            "Hi ${memoryRepo.currentMemory.preferredAddress}! I see ${analysis.faceCount} face(s) in front of the camera."
+        } else {
+            "Camera snapshot captured, but no clear face was detected."
+        }
+
+        deliverConversationalOutput(
+            step.payload.ifBlank { "Who is on camera?" },
+            reply,
+            "Camera (${analysis.faceCount} face)"
+        )
+        return Result.success("Camera check complete (${analysis.faceCount} face(s) detected)")
+    }
+
+    private suspend fun handleWhatsAppBroadcast(
+        step: PlannedStep,
+        accessibility: AssistantAccessibilityService
+    ): Result<String> {
+        accessibility.waitForPackageReady(Constants.WHATSAPP_PACKAGES, 5_500L)
+        val contacts = step.target
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val messageText = step.payload.ifBlank { "Hi!" }
+        val sentContacts = accessibility.sendWhatsAppBroadcastToVisibleOrListedChats(contacts, messageText)
+
+        return if (sentContacts.isNotEmpty()) {
+            val summary = "Sent \"$messageText\" to ${sentContacts.size} chat(s): ${sentContacts.joinToString(", ")}"
+            deliverConversationalOutput(step.label, summary, "WhatsApp Broadcast")
+            Result.success(summary)
+        } else {
+            Result.failure(
+                IllegalStateException("Could not verify sending WhatsApp message to any requested chat.")
+            )
+        }
+    }
+
+    private suspend fun handleCallAction(
+        step: PlannedStep,
+        accessibility: AssistantAccessibilityService
+    ): Result<String> {
+        val act = step.target.uppercase().ifBlank { "END" }
+        val ok = retryWithLog(step, attempts = 2, delayMs = 450L) {
+            accessibility.handleActiveCallUiAction(act)
+        }
+        return if (ok) {
+            Result.success("Call action $act executed")
+        } else {
+            Result.failure(IllegalStateException("No active call UI or call notification action matched \"$act\"."))
+        }
+    }
+
+    private suspend fun handleSocialMediaAction(
+        step: PlannedStep,
+        accessibility: AssistantAccessibilityService
+    ): Result<String> {
+        val platform = step.target.uppercase().ifBlank { "FACEBOOK" }
+        val pkgs = if (platform == "FACEBOOK") {
+            setOf(Constants.PACKAGE_FACEBOOK, Constants.PACKAGE_MESSENGER)
+        } else {
+            setOf(Constants.PACKAGE_INSTAGRAM)
+        }
+        accessibility.waitForPackageReady(pkgs, 6_000L)
+
+        val parts = step.payload.split("|", limit = 2)
+        val mode = parts.firstOrNull().orEmpty().uppercase().ifBlank { "POST" }
+        val arg = parts.getOrNull(1).orEmpty().trim()
+        val config = configRepo.currentConfig
+
+        if (mode == "CHECK_FOLLOWERS") {
+            val visibleText = accessibility.openSocialProfileAndReadInsights(platform)
+            val screenshot = ScreenVisionManager.captureScreenJpegBase64(appContext)
+            val report = if (config.isReadyForGemini) {
+                geminiClient.analyzeFollowerInsights(
+                    apiKey = config.geminiApiKey,
+                    candidateModels = config.orderedCandidateModels(),
+                    platform = platform,
+                    screenSummary = visibleText,
+                    screenshotBase64 = screenshot
+                ).getOrNull()?.text
+            } else {
+                null
+            } ?: visibleText.lines().take(8).joinToString(" • ").ifBlank {
+                "Opened $platform profile; metrics unavailable offline."
+            }
+
+            deliverConversationalOutput("Check $platform followers & insights", report, platform)
+            return if (visibleText.isNotBlank() || screenshot != null) {
+                Result.success("Inspected $platform follower metrics")
+            } else {
+                Result.failure(IllegalStateException("Could not read visible $platform profile screen."))
+            }
+        }
+
+        val finalContent = if (mode == "POST_SHAYARI") {
+            if (config.isReadyForGemini) {
+                geminiClient.generateSocialPostContent(
+                    apiKey = config.geminiApiKey,
+                    candidateModels = config.orderedCandidateModels(),
+                    platform = platform,
+                    topicOrStyle = arg.ifBlank { "Heartfelt Hindi Shayari" },
+                    memoryContext = memoryRepo.buildMemoryPromptContext()
+                ).getOrNull()?.text ?: "Waqt aur dosti dono khaas hote hain, jab saath sachcha ho toh har lamha aabad hota hai."
+            } else {
+                "Waqt aur dosti dono khaas hote hain, jab saath sachcha ho toh har lamha aabad hota hai."
+            }
+        } else {
+            arg
+        }
+
+        val effectiveMode = if (mode == "POST_SHAYARI") "POST" else mode
+        val ok = retryWithLog(step, attempts = 3, delayMs = 800L) {
+            accessibility.performSocialMediaAction(platform, effectiveMode, finalContent)
+        }
+        return if (ok) {
+            if (effectiveMode == "POST") {
+                deliverConversationalOutput("Post on $platform", "Posted: \"$finalContent\"", platform)
+            }
+            Result.success("$platform $effectiveMode completed")
+        } else {
+            Result.failure(
+                IllegalStateException("Could not verify $platform $effectiveMode UI controls on screen.")
+            )
+        }
     }
 
     private suspend fun handleCodeAppAutomate(
@@ -1222,7 +1412,9 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
         AssistantRuntimeHub.appendAssistantConversation(userPrompt, reply, tag)
         AssistantRuntimeHub.setOverlayStatus(reply.take(80))
         if (configRepo.currentConfig.voiceTtsEnabled) {
+            AssistantRuntimeHub.setAvatarExpression(AvatarExpression.SPEAKING)
             speaker.speak(reply) {
+                AssistantRuntimeHub.setAvatarExpression(AvatarExpression.IDLE)
                 if (configRepo.currentConfig.continuousVoiceMode && !AssistantRuntimeHub.isAbortRequested()) {
                     continuousCycleListener?.invoke()
                 }

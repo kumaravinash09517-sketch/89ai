@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -154,6 +156,40 @@ fun Assistant89App(viewModel: AssistantViewModel) {
         viewModel.refreshPermissionStates()
     }
 
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissionStates()
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.setSafFolderUri(uri.toString())
+        }
+    }
+
+    val avatarPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.setCustomAvatarUri(uri.toString())
+        }
+    }
+
     LaunchedEffect(uiState.feedbackMessage) {
         val msg = uiState.feedbackMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
@@ -183,6 +219,18 @@ fun Assistant89App(viewModel: AssistantViewModel) {
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        } else {
+            viewModel.refreshPermissionStates()
+        }
+    }
+
+    val onRequestCamera: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         } else {
             viewModel.refreshPermissionStates()
         }
@@ -246,10 +294,19 @@ fun Assistant89App(viewModel: AssistantViewModel) {
                     viewModel = viewModel,
                     onMicClick = onRequestMic,
                     onRequestContactsPermission = onRequestContacts,
+                    onRequestCameraPermission = onRequestCamera,
+                    onRequestSafFolder = { safFolderLauncher.launch(null) },
+                    onPickCustomAvatar = {
+                        avatarPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
                     onOpenOverlaySettings = { ServiceStatusHelper.openOverlaySettings(context) },
                     onOpenAccessibilitySettings = { ServiceStatusHelper.openAccessibilitySettings(context) },
                     onOpenNotificationSettings = { ServiceStatusHelper.openNotificationListenerSettings(context) },
                     onRequestPostNotifications = onRequestPostNotifications,
+                    onOpenBatterySettings = { ServiceStatusHelper.openBatteryOptimizationSettings(context) },
+                    onOpenAppDetailsSettings = { ServiceStatusHelper.openAppDetailsSettings(context) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -264,10 +321,15 @@ private fun TabContentContainer(
     viewModel: AssistantViewModel,
     onMicClick: () -> Unit,
     onRequestContactsPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onRequestSafFolder: () -> Unit,
+    onPickCustomAvatar: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onRequestPostNotifications: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onOpenAppDetailsSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -293,7 +355,10 @@ private fun TabContentContainer(
                     FloatingOverlayControlCard(
                         overlayPermissionGranted = uiState.serviceStatus.overlayPermissionGranted,
                         overlayRunning = uiState.serviceStatus.overlayRunning,
-                        onToggleOverlay = viewModel::toggleFloatingOverlay
+                        hasCustomAvatar = uiState.savedConfig.customAvatarUri.isNotBlank(),
+                        onToggleOverlay = viewModel::toggleFloatingOverlay,
+                        onPickCustomAvatar = onPickCustomAvatar,
+                        onResetCustomAvatar = { viewModel.setCustomAvatarUri("") }
                     )
                     MultiStepCommandCard(
                         commandText = uiState.form.commandInput,
@@ -302,6 +367,8 @@ private fun TabContentContainer(
                         isExecutingSteps = uiState.serviceStatus.isExecutingSteps,
                         continuousVoiceMode = uiState.savedConfig.continuousVoiceMode,
                         voiceTtsEnabled = uiState.savedConfig.voiceTtsEnabled,
+                        wakePhraseGuardEnabled = uiState.savedConfig.wakePhraseGuardEnabled,
+                        actionPacingDelayMs = uiState.savedConfig.actionPacingDelayMs,
                         conversation = uiState.conversation,
                         onCommandChanged = viewModel::onCommandInputChanged,
                         onExecuteClick = { viewModel.executeCommand() },
@@ -309,6 +376,8 @@ private fun TabContentContainer(
                         onMicClick = onMicClick,
                         onToggleContinuousVoice = viewModel::toggleContinuousVoiceMode,
                         onToggleVoiceTts = viewModel::toggleVoiceTts,
+                        onToggleWakeGuard = viewModel::toggleWakePhraseGuard,
+                        onSelectPacingDelay = viewModel::setActionPacingDelay,
                         onSampleSelected = { sample ->
                             viewModel.onCommandInputChanged(sample)
                         }
@@ -360,8 +429,12 @@ private fun TabContentContainer(
                         onOpenNotificationSettings = onOpenNotificationSettings,
                         onRequestMicPermission = onMicClick,
                         onRequestContactsPermission = onRequestContactsPermission,
+                        onRequestCameraPermission = onRequestCameraPermission,
+                        onRequestSafFolder = onRequestSafFolder,
                         onRequestScreenVision = viewModel::requestScreenVisionCapture,
-                        onRequestNotificationPermission = onRequestPostNotifications
+                        onRequestNotificationPermission = onRequestPostNotifications,
+                        onOpenBatterySettings = onOpenBatterySettings,
+                        onOpenAppDetailsSettings = onOpenAppDetailsSettings
                     )
                 }
 

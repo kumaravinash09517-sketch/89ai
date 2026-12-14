@@ -24,7 +24,11 @@ data class AssistantConfig(
     val whatsappTargetContact: String = Constants.DEFAULT_EMPTY_VALUE,
     val customSystemPrompt: String = Constants.DEFAULT_SYSTEM_PROMPT,
     val continuousVoiceMode: Boolean = false,
-    val voiceTtsEnabled: Boolean = true
+    val voiceTtsEnabled: Boolean = true,
+    val actionPacingDelayMs: Long = Constants.DEFAULT_ACTION_PACING_MS,
+    val wakePhraseGuardEnabled: Boolean = false,
+    val customAvatarUri: String = "",
+    val safFolderUri: String = ""
 ) {
     val isReadyForGemini: Boolean
         get() = geminiApiKey.isNotBlank()
@@ -122,6 +126,31 @@ class SecureConfigRepository private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(voiceTtsEnabled = enabled)
     }
 
+    fun setActionPacingDelayMs(delayMs: Long): AssistantConfig {
+        val clamped = delayMs.coerceIn(250L, 2_500L)
+        prefs.edit().putLong(Constants.KEY_ACTION_PACING_MS, clamped).apply()
+        val updated = _configFlow.value.copy(actionPacingDelayMs = clamped)
+        _configFlow.value = updated
+        return updated
+    }
+
+    fun setWakePhraseGuardEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(Constants.KEY_WAKE_PHRASE_GUARD, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(wakePhraseGuardEnabled = enabled)
+    }
+
+    fun setCustomAvatarUri(uri: String) {
+        prefs.edit().putString(Constants.KEY_CUSTOM_AVATAR_URI, uri.trim()).apply()
+        _configFlow.value = _configFlow.value.copy(customAvatarUri = uri.trim())
+    }
+
+    fun setSafFolderUri(uri: String): AssistantConfig {
+        prefs.edit().putString(Constants.KEY_SAF_FOLDER_URI, uri.trim()).apply()
+        val updated = _configFlow.value.copy(safFolderUri = uri.trim())
+        _configFlow.value = updated
+        return updated
+    }
+
     fun refreshFromPrefs() {
         _configFlow.value = loadConfigInternal()
     }
@@ -156,6 +185,11 @@ class SecureConfigRepository private constructor(context: Context) {
                 .ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
         val continuousVoice = prefs.getBoolean(Constants.KEY_CONTINUOUS_VOICE, false)
         val voiceTts = prefs.getBoolean(Constants.KEY_VOICE_TTS_ENABLED, true)
+        val pacingMs = prefs.getLong(Constants.KEY_ACTION_PACING_MS, Constants.DEFAULT_ACTION_PACING_MS)
+            .coerceIn(250L, 2_500L)
+        val wakeGuard = prefs.getBoolean(Constants.KEY_WAKE_PHRASE_GUARD, false)
+        val customAvatar = prefs.getString(Constants.KEY_CUSTOM_AVATAR_URI, "").orEmpty()
+        val safUri = prefs.getString(Constants.KEY_SAF_FOLDER_URI, "").orEmpty()
 
         return AssistantConfig(
             geminiApiKey = decryptedKey,
@@ -165,7 +199,11 @@ class SecureConfigRepository private constructor(context: Context) {
             whatsappTargetContact = targetContact,
             customSystemPrompt = prompt,
             continuousVoiceMode = continuousVoice,
-            voiceTtsEnabled = voiceTts
+            voiceTtsEnabled = voiceTts,
+            actionPacingDelayMs = pacingMs,
+            wakePhraseGuardEnabled = wakeGuard,
+            customAvatarUri = customAvatar,
+            safFolderUri = safUri
         )
     }
 

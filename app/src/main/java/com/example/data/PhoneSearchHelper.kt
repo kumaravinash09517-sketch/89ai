@@ -139,6 +139,45 @@ object PhoneSearchHelper {
             }
         }
 
+        // 3. Search user-granted SAF tree URI (Play-compliant folder access without broad storage permissions)
+        val safUriStr = SecureConfigRepository.getInstance(context).currentConfig.safFolderUri
+        if (safUriStr.isNotBlank() && matches.size < maxResults) {
+            runCatching {
+                val treeUri = android.net.Uri.parse(safUriStr)
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                val docProj = arrayOf(
+                    android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    android.provider.DocumentsContract.Document.COLUMN_SIZE
+                )
+                context.contentResolver.query(childrenUri, docProj, null, null, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val idIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val mimeIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+                    while (cursor.moveToNext() && matches.size < maxResults) {
+                        val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                        val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                        val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                        val isDir = mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+                        if (name.isNotBlank() && (clean.isBlank() || name.lowercase().contains(clean))) {
+                            matches.add(
+                                FileSearchMatch(
+                                    name = name,
+                                    pathOrUri = "SAF/$id",
+                                    sizeBytes = if (isDir) 0L else size,
+                                    isDirectory = isDir
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         return matches
     }
 

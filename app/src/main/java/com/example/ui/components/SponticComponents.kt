@@ -7,7 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +34,7 @@ import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -73,11 +75,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -90,10 +89,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.config.Constants
+import com.example.data.AvatarExpression
 import com.example.data.ConversationMessage
 import com.example.data.UserProfileMemory
 import com.example.ui.DashboardUiState
 import com.example.ui.ModelDiscoveryState
+import com.example.ui.avatar.GirlAvatarBadge
 import com.example.ui.theme.SponticCyan
 import com.example.ui.theme.SponticIndigo
 import com.example.ui.theme.StatusAmber
@@ -108,21 +109,13 @@ fun SponticBrandHeader(
     uiState: DashboardUiState,
     modifier: Modifier = Modifier
 ) {
-    val isActive = uiState.serviceStatus.isExecutingSteps ||
-        uiState.serviceStatus.overlayRunning ||
-        uiState.savedConfig.autoReplyEnabled ||
-        uiState.form.isListeningVoice
-
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulsePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulsePhase"
-    )
+    val activeExpression = when {
+        uiState.serviceStatus.isSpeakingTts -> AvatarExpression.SPEAKING
+        uiState.form.isListeningVoice || uiState.serviceStatus.isListeningVoice -> AvatarExpression.LISTENING
+        uiState.serviceStatus.avatarExpression != AvatarExpression.IDLE -> uiState.serviceStatus.avatarExpression
+        uiState.serviceStatus.isExecutingSteps -> AvatarExpression.THINKING_WORKING
+        else -> AvatarExpression.IDLE
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -150,10 +143,12 @@ fun SponticBrandHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    SponticNeuralEmblem(
-                        isActive = isActive,
-                        pulsePhase = pulsePhase,
-                        modifier = Modifier.size(52.dp)
+                    val logoCd = stringResource(R.string.cd_spontic_logo)
+                    GirlAvatarBadge(
+                        expression = activeExpression,
+                        customAvatarUri = uiState.savedConfig.customAvatarUri,
+                        size = 60.dp,
+                        modifier = Modifier.semantics { contentDescription = logoCd }
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -224,48 +219,6 @@ fun SponticBrandHeader(
 }
 
 @Composable
-private fun SponticNeuralEmblem(
-    isActive: Boolean,
-    pulsePhase: Float,
-    modifier: Modifier = Modifier
-) {
-    val logoCd = stringResource(R.string.cd_spontic_logo)
-    Box(
-        modifier = modifier.semantics { contentDescription = logoCd },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val radius = size.minDimension / 2f
-            val center = Offset(size.width / 2f, size.height / 2f)
-            if (isActive) {
-                drawCircle(
-                    color = SponticCyan.copy(alpha = (1f - pulsePhase) * 0.35f),
-                    radius = radius * (0.78f + pulsePhase * 0.22f),
-                    center = center
-                )
-            }
-            drawCircle(
-                brush = Brush.sweepGradient(listOf(SponticCyan, SponticIndigo, SponticCyan)),
-                radius = radius * 0.86f,
-                center = center,
-                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-            )
-            drawCircle(
-                color = Color(0xFF0A101F),
-                radius = radius * 0.72f,
-                center = center
-            )
-        }
-        Text(
-            text = "89",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = SponticCyan
-        )
-    }
-}
-
-@Composable
 private fun HeaderMetricPill(
     label: String,
     value: String,
@@ -302,7 +255,10 @@ private fun HeaderMetricPill(
 fun FloatingOverlayControlCard(
     overlayPermissionGranted: Boolean,
     overlayRunning: Boolean,
+    hasCustomAvatar: Boolean,
     onToggleOverlay: () -> Unit,
+    onPickCustomAvatar: () -> Unit,
+    onResetCustomAvatar: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -311,63 +267,96 @@ fun FloatingOverlayControlCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (overlayRunning) StatusEmeraldBg else MaterialTheme.colorScheme.secondaryContainer),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Layers,
-                    contentDescription = null,
-                    tint = if (overlayRunning) StatusEmerald else SponticCyan
-                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (overlayRunning) StatusEmeraldBg else MaterialTheme.colorScheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Layers,
+                        contentDescription = null,
+                        tint = if (overlayRunning) StatusEmerald else SponticCyan
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Live Companion Overlay",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = when {
+                            !overlayPermissionGranted -> "Tap to grant Overlay permission & float animated companion over apps"
+                            overlayRunning -> "Animated companion live over apps • Waves, speaks & acts hands-free"
+                            else -> "Float animated Assistant 89 companion & panel over any app"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onToggleOverlay,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_toggle_overlay"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (overlayRunning) StatusCoral else SponticCyan,
+                        contentColor = if (overlayRunning) Color.White else Color(0xFF07131E)
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.BubbleChart,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (overlayRunning) "Hide" else "Launch",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Live Screen-Aware Overlay",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = when {
-                        !overlayPermissionGranted -> "Tap to grant Overlay permission & float over apps"
-                        overlayRunning -> "89 orb live over apps • Sees screen context & answers voice"
-                        else -> "Float a live voice, screen-aware & task panel over any app"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Button(
-                onClick = onToggleOverlay,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("btn_toggle_overlay"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (overlayRunning) StatusCoral else SponticCyan,
-                    contentColor = if (overlayRunning) Color.White else Color(0xFF07131E)
-                )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.BubbleChart,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (overlayRunning) "Hide" else "Launch",
-                    fontWeight = FontWeight.Bold
-                )
+                OutlinedButton(
+                    onClick = onPickCustomAvatar,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_pick_avatar"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Filled.Face, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (hasCustomAvatar) "Change Companion Photo" else "Customize Avatar Photo")
+                }
+                if (hasCustomAvatar) {
+                    TextButton(
+                        onClick = onResetCustomAvatar,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_reset_avatar")
+                    ) {
+                        Text("Reset")
+                    }
+                }
             }
         }
     }
@@ -382,6 +371,8 @@ fun MultiStepCommandCard(
     isExecutingSteps: Boolean,
     continuousVoiceMode: Boolean,
     voiceTtsEnabled: Boolean,
+    wakePhraseGuardEnabled: Boolean,
+    actionPacingDelayMs: Long,
     conversation: List<ConversationMessage>,
     onCommandChanged: (String) -> Unit,
     onExecuteClick: () -> Unit,
@@ -389,6 +380,8 @@ fun MultiStepCommandCard(
     onMicClick: () -> Unit,
     onToggleContinuousVoice: () -> Unit,
     onToggleVoiceTts: () -> Unit,
+    onToggleWakeGuard: () -> Unit,
+    onSelectPacingDelay: (Long) -> Unit,
     onSampleSelected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -473,6 +466,37 @@ fun MultiStepCommandCard(
                         selectedLeadingIconColor = SponticCyan
                     )
                 )
+            }
+
+            // Action Pacing Delay + Wake Phrase Guard row
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = wakePhraseGuardEnabled,
+                    onClick = onToggleWakeGuard,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("chip_wake_guard"),
+                    leadingIcon = {
+                        Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text(if (wakePhraseGuardEnabled) "Wake Guard: ON" else "Wake Guard: OFF") }
+                )
+                listOf(450L to "Fast 450ms", 850L to "Accurate 850ms", 1400L to "Careful 1.4s").forEach { (ms, label) ->
+                    FilterChip(
+                        selected = actionPacingDelayMs == ms,
+                        onClick = { onSelectPacingDelay(ms) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("chip_pacing_$ms"),
+                        leadingIcon = {
+                            Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        label = { Text(label) }
+                    )
+                }
             }
 
             if (isListeningVoice || partialSpeechText.isNotBlank()) {
@@ -657,6 +681,36 @@ fun MultiStepCommandCard(
                         onSampleSelected("In Android Code Studio create Helper.kt")
                     },
                     label = { Text("Code Studio") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Post a heartfelt Hindi Shayari on Facebook")
+                    },
+                    label = { Text("Post FB Shayari") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Check my Instagram followers and growth insights")
+                    },
+                    label = { Text("IG Followers") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Open WhatsApp and send hi to all contacts")
+                    },
+                    label = { Text("WA Broadcast") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Answer the incoming call")
+                    },
+                    label = { Text("Answer Call") }
+                )
+                AssistChip(
+                    onClick = {
+                        onSampleSelected("Who is on camera? Recognize me")
+                    },
+                    label = { Text("Camera Who") }
                 )
             }
         }

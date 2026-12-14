@@ -42,11 +42,14 @@ data class ServiceRuntimeStatus(
     val overlayRunning: Boolean = false,
     val microphonePermissionGranted: Boolean = false,
     val contactsPermissionGranted: Boolean = false,
+    val cameraPermissionGranted: Boolean = false,
+    val safFolderGranted: Boolean = false,
     val screenVisionProjectionActive: Boolean = false,
     val notificationPostPermissionGranted: Boolean = true,
     val isExecutingSteps: Boolean = false,
     val isListeningVoice: Boolean = false,
     val isSpeakingTts: Boolean = false,
+    val avatarExpression: AvatarExpression = AvatarExpression.IDLE,
     val activeMicOwner: String = "",
     val overlayStatusText: String = "Ready • Tap mic or type a command",
     val latestAssistantReply: String = "",
@@ -98,12 +101,41 @@ object AssistantRuntimeHub {
     private var sequenceId = 0L
     private var activeVoiceStopCallback: (() -> Unit)? = null
 
+    @Volatile
+    private var latestCallAnswerIntent: android.app.PendingIntent? = null
+
+    @Volatile
+    private var latestCallDeclineIntent: android.app.PendingIntent? = null
+
+    @Volatile
+    private var latestCallTimestampMs: Long = 0L
+
+    fun recordCallNotificationActions(
+        answerIntent: android.app.PendingIntent?,
+        declineIntent: android.app.PendingIntent?
+    ) {
+        if (answerIntent != null) latestCallAnswerIntent = answerIntent
+        if (declineIntent != null) latestCallDeclineIntent = declineIntent
+        latestCallTimestampMs = System.currentTimeMillis()
+    }
+
+    fun consumeLatestCallAction(accept: Boolean): Boolean {
+        if (System.currentTimeMillis() - latestCallTimestampMs > 90_000L) return false
+        val intent = if (accept) latestCallAnswerIntent else latestCallDeclineIntent
+        return runCatching {
+            intent?.send()
+            intent != null
+        }.getOrDefault(false)
+    }
+
     fun updatePermissionStates(
         accessibilityConnected: Boolean = _serviceStatus.value.accessibilityConnected,
         notificationListenerConnected: Boolean = _serviceStatus.value.notificationListenerConnected,
         overlayPermissionGranted: Boolean = _serviceStatus.value.overlayPermissionGranted,
         microphonePermissionGranted: Boolean = _serviceStatus.value.microphonePermissionGranted,
         contactsPermissionGranted: Boolean = _serviceStatus.value.contactsPermissionGranted,
+        cameraPermissionGranted: Boolean = _serviceStatus.value.cameraPermissionGranted,
+        safFolderGranted: Boolean = _serviceStatus.value.safFolderGranted,
         notificationPostPermissionGranted: Boolean = _serviceStatus.value.notificationPostPermissionGranted
     ) {
         _serviceStatus.value = _serviceStatus.value.copy(
@@ -112,6 +144,8 @@ object AssistantRuntimeHub {
             overlayPermissionGranted = overlayPermissionGranted,
             microphonePermissionGranted = microphonePermissionGranted,
             contactsPermissionGranted = contactsPermissionGranted,
+            cameraPermissionGranted = cameraPermissionGranted,
+            safFolderGranted = safFolderGranted,
             notificationPostPermissionGranted = notificationPostPermissionGranted
         )
     }
@@ -132,16 +166,38 @@ object AssistantRuntimeHub {
         _serviceStatus.value = _serviceStatus.value.copy(screenVisionProjectionActive = active)
     }
 
+    fun setAvatarExpression(expression: AvatarExpression) {
+        _serviceStatus.value = _serviceStatus.value.copy(avatarExpression = expression)
+    }
+
     fun setOverlayStatus(text: String) {
         _serviceStatus.value = _serviceStatus.value.copy(overlayStatusText = text)
     }
 
     fun setExecutingSteps(executing: Boolean) {
-        _serviceStatus.value = _serviceStatus.value.copy(isExecutingSteps = executing)
+        val nextExpr = when {
+            executing -> AvatarExpression.THINKING_WORKING
+            _serviceStatus.value.isSpeakingTts -> AvatarExpression.SPEAKING
+            _serviceStatus.value.isListeningVoice -> AvatarExpression.LISTENING
+            else -> AvatarExpression.IDLE
+        }
+        _serviceStatus.value = _serviceStatus.value.copy(
+            isExecutingSteps = executing,
+            avatarExpression = nextExpr
+        )
     }
 
     fun setSpeakingTts(speaking: Boolean) {
-        _serviceStatus.value = _serviceStatus.value.copy(isSpeakingTts = speaking)
+        val nextExpr = when {
+            speaking -> AvatarExpression.SPEAKING
+            _serviceStatus.value.isExecutingSteps -> AvatarExpression.THINKING_WORKING
+            _serviceStatus.value.isListeningVoice -> AvatarExpression.LISTENING
+            else -> AvatarExpression.IDLE
+        }
+        _serviceStatus.value = _serviceStatus.value.copy(
+            isSpeakingTts = speaking,
+            avatarExpression = nextExpr
+        )
     }
 
     @Synchronized
@@ -153,7 +209,8 @@ object AssistantRuntimeHub {
         activeVoiceStopCallback = stopCallback
         _serviceStatus.value = _serviceStatus.value.copy(
             activeMicOwner = owner,
-            isListeningVoice = true
+            isListeningVoice = true,
+            avatarExpression = AvatarExpression.LISTENING
         )
     }
 
@@ -164,7 +221,14 @@ object AssistantRuntimeHub {
                 activeVoiceStopCallback = null
                 _serviceStatus.value = _serviceStatus.value.copy(
                     activeMicOwner = "",
-                    isListeningVoice = false
+                    isListeningVoice = false,
+                    avatarExpression = if (_serviceStatus.value.isSpeakingTts) {
+                        AvatarExpression.SPEAKING
+                    } else if (_serviceStatus.value.isExecutingSteps) {
+                        AvatarExpression.THINKING_WORKING
+                    } else {
+                        AvatarExpression.IDLE
+                    }
                 )
             } else {
                 _serviceStatus.value = _serviceStatus.value.copy(isListeningVoice = listening)

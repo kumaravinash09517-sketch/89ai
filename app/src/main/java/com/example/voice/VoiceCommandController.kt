@@ -289,6 +289,34 @@ class VoiceCommandController(
     companion object {
         // Android 12+ SpeechRecognizer.ERROR_SERVER_DISCONNECTED = 11
         private const val ERROR_SERVER_DISCONNECTED = 11
-        private const val MAX_AUTO_RETRIES = 3
+        private const val MAX_AUTO_RETRIES = 8
+
+        private val WAKE_PREFIX_REGEX = Regex(
+            """^\s*(?:hey\s+assistant(?:\s+89)?|assistant\s+89|hi\s+89|hello\s+89|ok\s+89|assistant|sunno\s+89)\s*[,:-]?\s*""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * When [guardEnabled] is true (hands-free continuous background mode), requires a wake phrase
+         * unless bypassed by manual button tap ([manualTrigger] = true). Strips wake prefix cleanly.
+         */
+        fun applyWakePhraseGuard(
+            rawCommand: String,
+            guardEnabled: Boolean,
+            manualTrigger: Boolean
+        ): Pair<Boolean, String> {
+            val trimmed = rawCommand.trim()
+            if (trimmed.isBlank()) return false to ""
+            val stripped = trimmed.replace(WAKE_PREFIX_REGEX, "").trim()
+            if (!guardEnabled || manualTrigger) {
+                return true to stripped.ifBlank { trimmed }
+            }
+            val hadWakePhrase = stripped.length < trimmed.length
+            return if (hadWakePhrase && stripped.isNotBlank()) {
+                true to stripped
+            } else {
+                false to trimmed
+            }
+        }
     }
 }

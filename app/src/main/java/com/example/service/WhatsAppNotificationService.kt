@@ -193,7 +193,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val category = when {
             notification.category == Notification.CATEGORY_CALL ||
                 packageName.contains("dialer") || packageName.contains("telecom") ||
-                message.contains("call", ignoreCase = true) -> "Call"
+                message.contains("incoming call", ignoreCase = true) ||
+                message.contains("video call", ignoreCase = true) ||
+                message.contains("voice call", ignoreCase = true) -> "Call"
             packageName in Constants.WHATSAPP_PACKAGES -> "WhatsApp"
             packageName.contains("messaging") || packageName.contains("mms") ||
                 packageName.contains("sms") -> "SMS"
@@ -201,6 +203,27 @@ class WhatsAppNotificationService : NotificationListenerService() {
             packageName == Constants.PACKAGE_FACEBOOK || packageName == Constants.PACKAGE_MESSENGER -> "Facebook"
             packageName == Constants.PACKAGE_YOUTUBE -> "YouTube"
             else -> notification.category ?: "App"
+        }
+
+        if (category == "Call") {
+            val actions = notification.actions.orEmpty()
+            var answerIntent: android.app.PendingIntent? = null
+            var declineIntent: android.app.PendingIntent? = null
+            for (act in actions) {
+                val label = act.title?.toString()?.lowercase().orEmpty()
+                when {
+                    label.contains("answer") || label.contains("accept") || label.contains("pick") -> {
+                        answerIntent = act.actionIntent
+                    }
+                    label.contains("decline") || label.contains("reject") ||
+                        label.contains("dismiss") || label.contains("hang") || label.contains("end") -> {
+                        declineIntent = act.actionIntent
+                    }
+                }
+            }
+            if (answerIntent != null || declineIntent != null) {
+                AssistantRuntimeHub.recordCallNotificationActions(answerIntent, declineIntent)
+            }
         }
 
         val timeFmt = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(postTimeMs))

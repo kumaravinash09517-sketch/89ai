@@ -90,4 +90,21 @@ class ExampleRobolectricTest {
         memRepo.removeFact(0)
         assertTrue(memRepo.currentMemory.customFacts.isEmpty())
     }
+
+    @Test
+    fun `secure config persists action pacing delay, wake guard, custom avatar uri, and saf folder uri`() {
+        val repo = SecureConfigRepository.getInstance(context)
+        assertEquals(Constants.DEFAULT_ACTION_PACING_MS, repo.currentConfig.actionPacingDelayMs)
+        assertFalse(repo.currentConfig.wakePhraseGuardEnabled)
+
+        repo.setActionPacingDelayMs(1400L)
+        repo.setWakePhraseGuardEnabled(true)
+        repo.setCustomAvatarUri("content://media/picker/0/item/42")
+        val updated = repo.setSafFolderUri("content://com.android.externalstorage.documents/tree/primary%3ADownload")
+
+        assertEquals(1400L, updated.actionPacingDelayMs)
+        assertTrue(updated.wakePhraseGuardEnabled)
+        assertEquals("content://media/picker/0/item/42", updated.customAvatarUri)
+        assertTrue(updated.safFolderUri.contains("Download"))
+    }
 }

@@ -30,8 +30,10 @@ import com.example.MainActivity
 import com.example.R
 import com.example.automation.MultiStepExecutor
 import com.example.data.AssistantRuntimeHub
+import com.example.data.AvatarExpression
 import com.example.data.LogLevel
 import com.example.data.SecureConfigRepository
+import com.example.ui.avatar.GirlAvatarView
 import com.example.voice.VoiceCommandController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,8 +44,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Live screen-aware floating assistant overlay ("89" bubble + expandable conversational & task panel).
- * Shows current screen context, AI replies, continuous voice toggle, inspect-screen shortcut, and live status.
+ * Live screen-aware floating assistant overlay (animated GirlAvatarView character + expandable conversational & task panel).
+ * Shows current screen context, AI replies, continuous voice toggle, inspect-screen shortcut, camera greeting, and live status.
  */
 class OverlayService : Service() {
 
@@ -52,7 +54,8 @@ class OverlayService : Service() {
     private lateinit var executor: MultiStepExecutor
     private lateinit var configRepo: SecureConfigRepository
 
-    private var bubbleView: TextView? = null
+    private var bubbleView: GirlAvatarView? = null
+    private var headerAvatarView: GirlAvatarView? = null
     private var panelView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
@@ -91,9 +94,11 @@ class OverlayService : Service() {
             onListeningChanged = { listening ->
                 isListening = listening
                 micButton?.text = if (listening) "Listening…" else "Voice Mic"
-                updateBubbleAppearance(listening = listening, executing = AssistantRuntimeHub.serviceStatus.value.isExecutingSteps)
                 if (listening) {
+                    AssistantRuntimeHub.setAvatarExpression(AvatarExpression.LISTENING)
                     AssistantRuntimeHub.setOverlayStatus("Listening… speak naturally or give multi-step command")
+                } else if (AssistantRuntimeHub.serviceStatus.value.avatarExpression == AvatarExpression.LISTENING) {
+                    AssistantRuntimeHub.setAvatarExpression(AvatarExpression.IDLE)
                 }
             },
             onPartialResult = { partial ->
@@ -110,11 +115,12 @@ class OverlayService : Service() {
                     lower.startsWith("how") || lower.startsWith("explain") ||
                     lower.contains("inspect screen") || lower.contains("see screen") ||
                     lower.contains("kundli") || lower.contains("notification") ||
-                    lower.contains("who am i") || lower.contains("remember")
+                    lower.contains("who am i") || lower.contains("remember") ||
+                    lower.contains("camera") || lower.contains("follower")
                 if (!keepOpen) {
                     collapseToBubble()
                 }
-                executor.executeCommand(fullCommand)
+                executor.executeCommand(fullCommand, manualTrigger = true)
             },
             onError = { err ->
                 AssistantRuntimeHub.setOverlayStatus(err)
@@ -122,7 +128,7 @@ class OverlayService : Service() {
                 if (configRepo.currentConfig.continuousVoiceMode &&
                     !err.contains("permission", ignoreCase = true)
                 ) {
-                    voiceController?.scheduleRelistenAfter(1_200L)
+                    voiceController?.scheduleRelistenAfter(1_000L)
                 }
             }
         )
@@ -131,7 +137,7 @@ class OverlayService : Service() {
             if (configRepo.currentConfig.continuousVoiceMode &&
                 AssistantRuntimeHub.serviceStatus.value.overlayRunning
             ) {
-                voiceController?.scheduleRelistenAfter(900L)
+                voiceController?.scheduleRelistenAfter(850L)
             }
         }
 
@@ -139,16 +145,25 @@ class OverlayService : Service() {
         showBubble()
 
         AssistantRuntimeHub.updateOverlayRunning(true)
+        AssistantRuntimeHub.setAvatarExpression(AvatarExpression.GREETING_WAVE)
         AssistantRuntimeHub.addLog(
             LogLevel.SUCCESS,
             "Live Overlay Active",
-            "Screen-aware Spontic 89 bubble is now floating."
+            "Screen-aware animated Assistant 89 companion bubble is now floating."
         )
 
         serviceScope.launch {
             AssistantRuntimeHub.serviceStatus.collectLatest { status ->
                 statusTextView?.text = status.overlayStatusText
-                updateBubbleAppearance(listening = status.isListeningVoice, executing = status.isExecutingSteps)
+                val resolvedExpr = when {
+                    status.isSpeakingTts -> AvatarExpression.SPEAKING
+                    status.isListeningVoice -> AvatarExpression.LISTENING
+                    status.avatarExpression != AvatarExpression.IDLE -> status.avatarExpression
+                    status.isExecutingSteps -> AvatarExpression.THINKING_WORKING
+                    else -> AvatarExpression.IDLE
+                }
+                bubbleView?.setExpression(resolvedExpr)
+                headerAvatarView?.setExpression(resolvedExpr)
                 if (status.latestAssistantReply.isNotBlank()) {
                     replyPreviewView?.visibility = View.VISIBLE
                     replyPreviewView?.text = "89: ${status.latestAssistantReply}"
@@ -166,6 +181,8 @@ class OverlayService : Service() {
 
         serviceScope.launch {
             configRepo.configFlow.collectLatest { cfg ->
+                bubbleView?.setCustomAvatarUri(cfg.customAvatarUri)
+                headerAvatarView?.setCustomAvatarUri(cfg.customAvatarUri)
                 autoListenButton?.text = if (cfg.continuousVoiceMode) "Auto-Mic: ON" else "Auto-Mic: OFF"
                 autoListenButton?.background = roundedBg(
                     if (cfg.continuousVoiceMode) "#0D473F" else "#1E293B",
@@ -236,22 +253,6 @@ class OverlayService : Service() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun updateBubbleAppearance(listening: Boolean, executing: Boolean) {
-        val strokeHex = when {
-            listening -> "#FF4D6A"
-            executing -> "#10B981"
-            else -> "#00E5C3"
-        }
-        bubbleView?.apply {
-            setTextColor(Color.parseColor(strokeHex))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0A101F"))
-                setStroke(dp(3), Color.parseColor(strokeHex))
-            }
-        }
-    }
-
     private fun createFloatingViews() {
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -260,32 +261,24 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Draggable Live Orb Bubble
-        val bubble = TextView(this).apply {
-            text = "89"
-            setTextColor(Color.parseColor("#00E5C3"))
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+        // 1. Draggable Animated Companion Avatar Bubble
+        val bubble = GirlAvatarView(this).apply {
             contentDescription = getString(R.string.cd_overlay_bubble)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0A101F"))
-                setStroke(dp(3), Color.parseColor("#00E5C3"))
-            }
+            setCustomAvatarUri(configRepo.currentConfig.customAvatarUri)
+            setExpression(AvatarExpression.GREETING_WAVE)
             elevation = dp(10).toFloat()
         }
 
         val bParams = WindowManager.LayoutParams(
-            dp(60),
-            dp(60),
+            dp(72),
+            dp(72),
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(18)
-            y = dp(180)
+            x = dp(16)
+            y = dp(170)
         }
 
         var initialX = 0
@@ -344,8 +337,16 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val headerAvatar = GirlAvatarView(this).apply {
+            setCustomAvatarUri(configRepo.currentConfig.customAvatarUri)
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                rightMargin = dp(8)
+            }
+        }
+        headerAvatarView = headerAvatar
+
         val titleText = TextView(this).apply {
-            text = "SPONTIC • LIVE 89"
+            text = "ASSISTANT 89 • LIVE"
             setTextColor(Color.parseColor("#00E5C3"))
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -374,6 +375,7 @@ class OverlayService : Service() {
             setOnClickListener { stopSelf() }
         }
 
+        headerRow.addView(headerAvatar)
         headerRow.addView(titleText)
         headerRow.addView(minimizeBtn)
         headerRow.addView(closeBtn)
@@ -479,15 +481,27 @@ class OverlayService : Service() {
             textSize = 11f
             setTextColor(Color.parseColor("#D6D4FF"))
             background = roundedBg("#242352", dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.85f).apply { leftMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.78f).apply { leftMargin = dp(6) }
             setOnClickListener {
                 executor.executeCommand("Read my notification kundli")
+            }
+        }
+
+        val camBtn = Button(this).apply {
+            text = "Cam"
+            textSize = 11f
+            setTextColor(Color.parseColor("#FDE68A"))
+            background = roundedBg("#2D2110", dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.65f).apply { leftMargin = dp(6) }
+            setOnClickListener {
+                executor.executeCommand("Who is on camera")
             }
         }
 
         quickRow.addView(autoBtn)
         quickRow.addView(askScreenBtn)
         quickRow.addView(kundliBtn)
+        quickRow.addView(camBtn)
 
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

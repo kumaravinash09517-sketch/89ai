@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -37,6 +38,8 @@ class AssistantAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val isDispatchingReply = AtomicBoolean(false)
+    @Volatile
+    private var lastContentRefreshMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -46,7 +49,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         AssistantRuntimeHub.addLog(
             LogLevel.INFO,
             "Accessibility Agent Connected",
-            "Full multi-window UI vision, human-like typing, gestures, and multi-app automation active."
+            "Full multi-window UI vision, verified tap targeting, human-like typing, and multi-app automation active."
         )
 
         serviceScope.launch {
@@ -63,8 +66,18 @@ class AssistantAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            refreshScreenSnapshot()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastContentRefreshMs = System.currentTimeMillis()
+                refreshScreenSnapshot()
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val now = System.currentTimeMillis()
+                if (now - lastContentRefreshMs >= 450L) {
+                    lastContentRefreshMs = now
+                    refreshScreenSnapshot()
+                }
+            }
         }
 
         if (pkg in Constants.WHATSAPP_PACKAGES && AssistantRuntimeHub.pendingReply.value != null) {
@@ -185,9 +198,65 @@ class AssistantAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun pacingDelayMs(): Long {
+        return SecureConfigRepository.getInstance(applicationContext)
+            .currentConfig
+            .actionPacingDelayMs
+            .coerceIn(250L, 2_500L)
+    }
+
+    suspend fun waitForUiStable(quietMs: Long = 340L, maxWaitMs: Long = 2_400L): ScreenSnapshot {
+        var prev = refreshScreenSnapshot()
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (AssistantRuntimeHub.isAbortRequested()) return prev
+            delay(quietMs)
+            val curr = refreshScreenSnapshot()
+            if (curr.packageName == prev.packageName &&
+                curr.windowCount == prev.windowCount &&
+                kotlin.math.abs(curr.totalNodes - prev.totalNodes) <= 2 &&
+                curr.elements.size == prev.elements.size
+            ) {
+                return curr
+            }
+            prev = curr
+        }
+        return prev
+    }
+
     // ------------------------------------------------------------------------
-    // Smart Tap, Swipe & Global Navigation
+    // Verified Tap, Swipe & Global Navigation
     // ------------------------------------------------------------------------
+
+    suspend fun verifyAndTapNode(labelHint: String, node: AccessibilityNodeInfo): Boolean {
+        val pace = pacingDelayMs()
+        delay((pace / 2L).coerceAtLeast(180L))
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val rawLabel = node.text?.toString()?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            ?: labelHint
+        val viewId = node.viewIdResourceName.orEmpty().substringAfterLast('/').ifBlank { "node" }
+        val beforeSnap = refreshScreenSnapshot()
+
+        AssistantRuntimeHub.addLog(
+            LogLevel.INFO,
+            "Target Verified [BEFORE]",
+            "$labelHint -> \"$rawLabel\" (id=$viewId @ ${rect.centerX()},${rect.centerY()})"
+        )
+
+        val tapped = smartTapNode(node)
+        delay(pace)
+        val afterSnap = refreshScreenSnapshot()
+
+        AssistantRuntimeHub.addLog(
+            if (tapped) LogLevel.SUCCESS else LogLevel.WARNING,
+            "Target Verified [AFTER]",
+            "$labelHint tapped=$tapped • ${afterSnap.appDisplayName.ifBlank { afterSnap.packageName }} (${beforeSnap.totalNodes} -> ${afterSnap.totalNodes} nodes)"
+        )
+        return tapped
+    }
 
     suspend fun smartTapNode(node: AccessibilityNodeInfo): Boolean {
         if (ScreenInspector.clickNodeOrParent(node)) {
@@ -290,6 +359,7 @@ class AssistantAccessibilityService : AccessibilityService() {
     suspend fun tapElementByLabel(label: String): Boolean {
         val clean = label.trim()
         if (clean.isBlank()) return false
+        waitForUiStable()
         val tokens = clean.lowercase().split(" ").filter { it.length >= 2 }
 
         val target = waitForNode(timeoutMs = 3_800L, scrollAfterMs = 1_100L) { node ->
@@ -310,10 +380,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         }
 
         if (target == null) return false
-        val tapped = smartTapNode(target)
-        if (tapped) delay(520L)
-        refreshScreenSnapshot()
-        return tapped
+        return verifyAndTapNode("Tap \"$clean\"", target)
     }
 
     suspend fun typeIntoFocusedOrMatchingField(
@@ -527,6 +594,7 @@ class AssistantAccessibilityService : AccessibilityService() {
     }
 
     suspend fun tapSubscribeButton(): Boolean {
+        waitForUiStable()
         val root = rootInActiveWindow ?: return false
         val alreadySubscribed = ScreenInspector.findNodeRecursive(root) { node ->
             if (!node.isVisibleToUser) return@findNodeRecursive false
@@ -534,7 +602,10 @@ class AssistantAccessibilityService : AccessibilityService() {
             val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
             text == "subscribed" || desc.startsWith("subscribed to") || desc == "subscribed"
         }
-        if (alreadySubscribed != null) return true
+        if (alreadySubscribed != null) {
+            AssistantRuntimeHub.addLog(LogLevel.INFO, "YouTube Subscribe", "Already subscribed.")
+            return true
+        }
 
         val subscribeNode = waitForNode(timeoutMs = 3_800L, scrollAfterMs = 1_200L) { node ->
             if (!node.isVisibleToUser) return@waitForNode false
@@ -547,12 +618,11 @@ class AssistantAccessibilityService : AccessibilityService() {
                 !text.contains("subscribed")
         } ?: return false
 
-        val tapped = smartTapNode(subscribeNode)
-        if (tapped) delay(600L)
-        return tapped
+        return verifyAndTapNode("YouTube Subscribe", subscribeNode)
     }
 
     suspend fun selectYouTubeVideo(mode: String): Boolean {
+        waitForUiStable()
         val root = rootInActiveWindow ?: return false
         val normalized = mode.uppercase()
 
@@ -565,8 +635,8 @@ class AssistantAccessibilityService : AccessibilityService() {
                     ScreenInspector.isClickableOrHasClickableParent(node)
             }
             if (shortsTab != null) {
-                smartTapNode(shortsTab)
-                delay(1_100L)
+                verifyAndTapNode("YouTube Shorts Tab", shortsTab)
+                delay(600L)
             }
 
             val shortCard = waitForNode(timeoutMs = 4_000L, scrollAfterMs = 1_300L) { node ->
@@ -581,8 +651,8 @@ class AssistantAccessibilityService : AccessibilityService() {
                     text.contains("#shorts", ignoreCase = true)) &&
                     ScreenInspector.isClickableOrHasClickableParent(node)
             }
-            if (shortCard != null && smartTapNode(shortCard)) {
-                delay(1_400L)
+            if (shortCard != null && verifyAndTapNode("YouTube Short", shortCard)) {
+                delay(700L)
                 refreshScreenSnapshot()
                 return true
             }
@@ -594,8 +664,8 @@ class AssistantAccessibilityService : AccessibilityService() {
                     ScreenInspector.isClickableOrHasClickableParent(node)
             }
             if (videosTab != null) {
-                smartTapNode(videosTab)
-                delay(1_000L)
+                verifyAndTapNode("YouTube Videos Tab", videosTab)
+                delay(500L)
             }
         }
 
@@ -618,13 +688,14 @@ class AssistantAccessibilityService : AccessibilityService() {
             }
         } ?: return false
 
-        val tapped = smartTapNode(videoNode)
-        if (tapped) delay(1_500L)
+        val tapped = verifyAndTapNode("YouTube Video", videoNode)
+        if (tapped) delay(800L)
         refreshScreenSnapshot()
         return tapped
     }
 
     suspend fun tapLikeButton(): Boolean {
+        waitForUiStable()
         val likeNode = waitForNode(timeoutMs = 3_800L, scrollAfterMs = 1_200L) { node ->
             if (!node.isVisibleToUser) return@waitForNode false
             val id = node.viewIdResourceName.orEmpty().lowercase()
@@ -642,12 +713,11 @@ class AssistantAccessibilityService : AccessibilityService() {
                 ) && ScreenInspector.isClickableOrHasClickableParent(node)
         } ?: return false
 
-        val tapped = smartTapNode(likeNode)
-        if (tapped) delay(500L)
-        return tapped
+        return verifyAndTapNode("YouTube Like", likeNode)
     }
 
     suspend fun postYouTubeComment(commentText: String): Boolean {
+        waitForUiStable()
         var root = rootInActiveWindow ?: return false
         var commentEdit = ScreenInspector.findEditableNode(root)
 
@@ -669,8 +739,8 @@ class AssistantAccessibilityService : AccessibilityService() {
                     ScreenInspector.isClickableOrHasClickableParent(node)
             } ?: return false
 
-            smartTapNode(commentsTrigger)
-            delay(950L)
+            verifyAndTapNode("Open Comments", commentsTrigger)
+            delay(500L)
             root = rootInActiveWindow ?: return false
 
             commentEdit = ScreenInspector.findEditableNode(root)
@@ -683,7 +753,7 @@ class AssistantAccessibilityService : AccessibilityService() {
                         ScreenInspector.isClickableOrHasClickableParent(node)
                 }
                 if (addPrompt != null) {
-                    smartTapNode(addPrompt)
+                    verifyAndTapNode("Add Comment Input", addPrompt)
                     waitForAnyEditableOrReady(timeoutMs = 2_200L)
                     root = rootInActiveWindow ?: return false
                     commentEdit = ScreenInspector.findEditableNode(root)
@@ -693,9 +763,9 @@ class AssistantAccessibilityService : AccessibilityService() {
 
         val input = commentEdit ?: return false
         smartTapNode(input)
-        delay(220L)
+        delay(240L)
         if (!ScreenInspector.typeTextHumanLike(applicationContext, input, commentText)) return false
-        delay(500L)
+        delay(pacingDelayMs() / 2)
 
         val sendButton = waitForNode(timeoutMs = 2_600L, scrollAfterMs = 2_600L) { node ->
             if (!node.isVisibleToUser) return@waitForNode false
@@ -712,9 +782,7 @@ class AssistantAccessibilityService : AccessibilityService() {
                 )
         } ?: return false
 
-        val tapped = smartTapNode(sendButton)
-        if (tapped) delay(600L)
-        return tapped
+        return verifyAndTapNode("Send Comment", sendButton)
     }
 
     // ------------------------------------------------------------------------
@@ -976,9 +1044,341 @@ class AssistantAccessibilityService : AccessibilityService() {
                 ScreenInspector.isClickableOrHasClickableParent(node)
         }
         if (confirmBtn != null) {
-            smartTapNode(confirmBtn)
+            verifyAndTapNode("Confirm Call", confirmBtn)
         }
         return true
+    }
+
+    /**
+     * Reads incoming partner reply text in Meta AI, Gemini app, or WhatsApp chat windows using
+     * vertical chat-band bounds + right-edge bubble filtering so user-sent messages, timestamps,
+     * and "Typing..."/"Thinking..." indicators are excluded.
+     */
+    suspend fun readIncomingPartnerReplyOnScreen(
+        ignoreSentTexts: Set<String>,
+        previousPartnerReply: String
+    ): String {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val screenH = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        val ignoredNormalized = ignoreSentTexts.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        val prevNorm = previousPartnerReply.trim().lowercase()
+
+        var stableCandidate = ""
+        var sameReads = 0
+        val deadline = System.currentTimeMillis() + 11_000L
+
+        while (System.currentTimeMillis() < deadline) {
+            if (AssistantRuntimeHub.isAbortRequested()) return ""
+            val root = rootInActiveWindow
+            if (root != null) {
+                val textNodes = ScreenInspector.findAllNodes(root, maxResults = 110) { node ->
+                    node.isVisibleToUser && !node.isEditable &&
+                        !node.text.isNullOrBlank()
+                }
+                var isStreaming = false
+                val candidates = mutableListOf<Pair<Int, String>>()
+                val rect = Rect()
+                for (n in textNodes) {
+                    val txt = n.text?.toString()?.trim().orEmpty()
+                    if (txt.length < 4) continue
+                    val lower = txt.lowercase()
+                    if (lower == "typing..." || lower == "typing…" ||
+                        lower.contains("thinking") || lower.contains("generating") ||
+                        lower.contains("searching web") || lower == "stop generating"
+                    ) {
+                        isStreaming = true
+                        continue
+                    }
+                    n.getBoundsInScreen(rect)
+                    if (rect.top < (screenH * 0.12f) || rect.bottom > (screenH * 0.86f)) continue
+                    val isRightAlignedOwnBubble = rect.left > (screenW * 0.36f) && rect.right > (screenW * 0.82f)
+                    if (isRightAlignedOwnBubble) continue
+                    if (lower in ignoredNormalized || ignoredNormalized.any { sent ->
+                            sent.length >= 6 && (lower == sent || (lower.length < sent.length + 12 && lower.contains(sent)))
+                        }
+                    ) continue
+                    if (lower == prevNorm) continue
+                    if (lower == "message" || lower == "ask meta ai" || lower == "ask meta ai or search" ||
+                        lower == "ask gemini" || lower == "today" || lower == "yesterday" ||
+                        lower.matches(Regex("""^\d{1,2}:\d{2}\s*(?:am|pm)?$"""))
+                    ) continue
+
+                    candidates.add(rect.bottom to txt)
+                }
+
+                val latestText = candidates.maxByOrNull { it.first }?.second.orEmpty()
+                if (latestText.isNotBlank() && !isStreaming) {
+                    if (latestText == stableCandidate) {
+                        sameReads++
+                        if (sameReads >= 1) {
+                            refreshScreenSnapshot()
+                            return latestText
+                        }
+                    } else {
+                        stableCandidate = latestText
+                        sameReads = 0
+                    }
+                }
+            }
+            delay(550L)
+        }
+        refreshScreenSnapshot()
+        return stableCandidate
+    }
+
+    /**
+     * Sends [messageText] safely to specified contacts (or visible WhatsApp chat list rows when [contacts] is empty).
+     * Returns only contacts whose message send was genuinely verified.
+     */
+    suspend fun sendWhatsAppBroadcastToVisibleOrListedChats(
+        contacts: List<String>,
+        messageText: String
+    ): List<String> {
+        val sentTo = mutableListOf<String>()
+        val targets = if (contacts.isNotEmpty()) {
+            contacts.distinct().take(12)
+        } else {
+            waitForUiStable()
+            val root = rootInActiveWindow ?: return emptyList()
+            val rowNames = ScreenInspector.findAllNodes(root, maxResults = 30) { node ->
+                if (!node.isVisibleToUser || node.isEditable) return@findAllNodes false
+                val id = node.viewIdResourceName.orEmpty().lowercase()
+                (id.contains("conversations_row_contact_name") || id.contains("contact_name")) &&
+                    !node.text.isNullOrBlank()
+            }.mapNotNull { it.text?.toString()?.trim() }
+                .filter { it.isNotBlank() && !it.equals("Meta AI", ignoreCase = true) }
+                .distinct()
+                .take(8)
+            rowNames
+        }
+
+        for (contact in targets) {
+            if (AssistantRuntimeHub.isAbortRequested()) break
+            if (openWhatsAppContactChat(contact)) {
+                delay(pacingDelayMs() / 2)
+                if (sendMessageInActiveAiOrWhatsAppChat(messageText)) {
+                    sentTo.add(contact)
+                }
+                delay(pacingDelayMs())
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                waitForUiStable()
+            }
+        }
+        return sentTo
+    }
+
+    /**
+     * Handles incoming/active phone or WhatsApp calls across multi-window Accessibility trees
+     * and Notification call actions (Answer, Decline, End, Speaker).
+     */
+    suspend fun handleActiveCallUiAction(action: String): Boolean {
+        val normalized = action.uppercase()
+        val keywords = when (normalized) {
+            "ANSWER", "ACCEPT" -> listOf("answer", "accept", "pick up", "receive", "swipe up to answer")
+            "DECLINE", "REJECT" -> listOf("decline", "reject", "dismiss", "ignore")
+            "SPEAKER" -> listOf("speaker", "loudspeaker")
+            else -> listOf("end call", "hang up", "disconnect", "end", "decline")
+        }
+
+        val windowRoots = buildList {
+            runCatching { windows }.getOrNull()?.forEach { w ->
+                w.root?.let { add(it) }
+            }
+            rootInActiveWindow?.let { add(it) }
+        }.distinct()
+
+        for (winRoot in windowRoots) {
+            val match = ScreenInspector.findNodeRecursive(winRoot) { node ->
+                if (!node.isVisibleToUser) return@findNodeRecursive false
+                val text = node.text?.toString()?.trim().orEmpty().lowercase()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+                val id = node.viewIdResourceName.orEmpty().lowercase()
+                val hitsKeyword = keywords.any { kw ->
+                    text.contains(kw) || desc.contains(kw) || id.contains(kw.replace(" ", "_"))
+                }
+                hitsKeyword && ScreenInspector.isClickableOrHasClickableParent(node)
+            }
+            if (match != null && verifyAndTapNode("Call $normalized", match)) {
+                return true
+            }
+        }
+
+        // Fallback to Notification call PendingIntent (Answer / Decline) captured by NotificationListener
+        if (normalized == "ANSWER" || normalized == "ACCEPT") {
+            return AssistantRuntimeHub.consumeLatestCallAction(accept = true)
+        } else if (normalized == "DECLINE" || normalized == "REJECT" || normalized == "END") {
+            return AssistantRuntimeHub.consumeLatestCallAction(accept = false)
+        }
+        return false
+    }
+
+    /**
+     * Executes Facebook or Instagram actions with UI verification:
+     * modes: POST, COMMENT, LIKE, FOLLOW
+     */
+    suspend fun performSocialMediaAction(
+        platform: String,
+        mode: String,
+        textOrTarget: String
+    ): Boolean {
+        waitForUiStable()
+        val isFacebook = platform.contains("facebook", ignoreCase = true)
+        val upperMode = mode.uppercase()
+        val root = rootInActiveWindow ?: return false
+
+        return when (upperMode) {
+            "POST" -> {
+                if (isFacebook) {
+                    val composerBtn = waitForNode(timeoutMs = 4_000L, scrollAfterMs = 1_500L) { n ->
+                        if (!n.isVisibleToUser) return@waitForNode false
+                        val t = n.text?.toString()?.lowercase().orEmpty()
+                        val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+                        (t.contains("what's on your mind") || d.contains("make a post") ||
+                            d.contains("create post") || t == "write something here...") &&
+                            ScreenInspector.isClickableOrHasClickableParent(n)
+                    } ?: return false
+                    if (!verifyAndTapNode("FB Create Post", composerBtn)) return false
+                    waitForAnyEditableOrReady(timeoutMs = 3_000L)
+                    val editRoot = rootInActiveWindow ?: return false
+                    val edit = ScreenInspector.findEditableNode(editRoot) ?: return false
+                    smartTapNode(edit)
+                    delay(260L)
+                    if (!ScreenInspector.typeTextHumanLike(applicationContext, edit, textOrTarget)) return false
+                    delay(pacingDelayMs())
+
+                    // Tap Next if two-step composer, otherwise Post
+                    val nextBtn = ScreenInspector.findNodeRecursive(rootInActiveWindow) { n ->
+                        n.isVisibleToUser && n.isEnabled && ScreenInspector.isClickableOrHasClickableParent(n) &&
+                            (n.text?.toString()?.equals("Next", true) == true ||
+                                n.contentDescription?.toString()?.equals("Next", true) == true)
+                    }
+                    if (nextBtn != null) {
+                        verifyAndTapNode("FB Next", nextBtn)
+                        delay(500L)
+                    }
+                    val postBtn = waitForNode(timeoutMs = 3_000L, scrollAfterMs = 2_800L) { n ->
+                        n.isVisibleToUser && n.isEnabled && ScreenInspector.isClickableOrHasClickableParent(n) &&
+                            (n.text?.toString()?.equals("Post", true) == true ||
+                                n.contentDescription?.toString()?.equals("Post", true) == true ||
+                                n.text?.toString()?.equals("Share", true) == true)
+                    } ?: return false
+                    verifyAndTapNode("FB Post", postBtn)
+                } else {
+                    // Instagram composer: "+" / Create
+                    val createBtn = waitForNode(timeoutMs = 3_600L, scrollAfterMs = 2_400L) { n ->
+                        if (!n.isVisibleToUser) return@waitForNode false
+                        val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+                        val t = n.text?.toString()?.lowercase().orEmpty()
+                        (d == "create" || d.contains("new post") || d.contains("create") || t == "create") &&
+                            ScreenInspector.isClickableOrHasClickableParent(n)
+                    } ?: return false
+                    if (!verifyAndTapNode("IG Create", createBtn)) return false
+                    delay(900L)
+                    val caption = ScreenInspector.findEditableNode(rootInActiveWindow)
+                    if (caption != null && textOrTarget.isNotBlank()) {
+                        ScreenInspector.typeTextHumanLike(applicationContext, caption, textOrTarget)
+                        delay(pacingDelayMs())
+                        val shareBtn = ScreenInspector.findNodeRecursive(rootInActiveWindow) { n ->
+                            n.isVisibleToUser && n.isEnabled && ScreenInspector.isClickableOrHasClickableParent(n) &&
+                                (n.text?.toString()?.equals("Share", true) == true ||
+                                    n.contentDescription?.toString()?.equals("Share", true) == true)
+                        }
+                        if (shareBtn != null) return verifyAndTapNode("IG Share", shareBtn)
+                    }
+                    false
+                }
+            }
+            "COMMENT" -> {
+                var input = ScreenInspector.findEditableNode(root)
+                if (input == null) {
+                    val commentIcon = waitForNode(timeoutMs = 3_500L, scrollAfterMs = 1_200L) { n ->
+                        if (!n.isVisibleToUser || n.isEditable) return@waitForNode false
+                        val t = n.text?.toString()?.lowercase().orEmpty()
+                        val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+                        (t.contains("comment") || d.contains("comment")) &&
+                            ScreenInspector.isClickableOrHasClickableParent(n)
+                    } ?: return false
+                    if (!verifyAndTapNode("$platform Comment", commentIcon)) return false
+                    waitForAnyEditableOrReady(2_600L)
+                    input = ScreenInspector.findEditableNode(rootInActiveWindow ?: root)
+                }
+                val edit = input ?: return false
+                smartTapNode(edit)
+                delay(240L)
+                if (!ScreenInspector.typeTextHumanLike(applicationContext, edit, textOrTarget)) return false
+                delay(pacingDelayMs() / 2)
+                val send = waitForNode(timeoutMs = 2_600L, scrollAfterMs = 2_400L) { n ->
+                    val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+                    val t = n.text?.toString()?.lowercase().orEmpty()
+                    n.isVisibleToUser && n.isEnabled && ScreenInspector.isClickableOrHasClickableParent(n) &&
+                        (t == "post" || t == "send" || d == "post" || d == "send" || d.contains("post comment"))
+                } ?: return false
+                verifyAndTapNode("$platform Post Comment", send)
+            }
+            "FOLLOW" -> {
+                if (textOrTarget.isNotBlank() && !performSearchInActiveApp(textOrTarget)) {
+                    AssistantRuntimeHub.addLog(LogLevel.INFO, "Social Search", "Trying visible Follow button directly.")
+                }
+                delay(500L)
+                val followBtn = waitForNode(timeoutMs = 3_500L, scrollAfterMs = 1_200L) { n ->
+                    if (!n.isVisibleToUser) return@waitForNode false
+                    val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                    val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                    (t == "follow" || t == "add friend" || d == "follow" || d.startsWith("follow ")) &&
+                        !t.contains("following") && ScreenInspector.isClickableOrHasClickableParent(n)
+                } ?: return false
+                verifyAndTapNode("$platform Follow", followBtn)
+            }
+            else -> { // LIKE
+                val likeBtn = waitForNode(timeoutMs = 3_500L, scrollAfterMs = 1_100L) { n ->
+                    if (!n.isVisibleToUser) return@waitForNode false
+                    val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                    val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                    (t == "like" || d == "like" || d.startsWith("like button") || d.contains("like this")) &&
+                        ScreenInspector.isClickableOrHasClickableParent(n)
+                } ?: return false
+                verifyAndTapNode("$platform Like", likeBtn)
+            }
+        }
+    }
+
+    /**
+     * Navigates to Profile / Professional Dashboard / Insights in Facebook or Instagram and returns
+     * the captured screen text summary for Gemini follower analysis.
+     */
+    suspend fun openSocialProfileAndReadInsights(platform: String): String {
+        waitForUiStable()
+        val root = rootInActiveWindow
+        if (root != null) {
+            val profileTab = ScreenInspector.findNodeRecursive(root) { n ->
+                if (!n.isVisibleToUser) return@findNodeRecursive false
+                val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+                val t = n.text?.toString()?.lowercase().orEmpty()
+                val id = n.viewIdResourceName.orEmpty().lowercase()
+                (d == "profile" || d.contains("go to profile") || t == "profile" ||
+                    d.contains("menu, tab") || id.contains("profile_tab")) &&
+                    ScreenInspector.isClickableOrHasClickableParent(n)
+            }
+            if (profileTab != null) {
+                verifyAndTapNode("$platform Profile", profileTab)
+                delay(700L)
+            }
+
+            val dashboardBtn = ScreenInspector.findNodeRecursive(rootInActiveWindow) { n ->
+                if (!n.isVisibleToUser) return@findNodeRecursive false
+                val t = n.text?.toString()?.lowercase().orEmpty()
+                val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+                (t.contains("professional dashboard") || t.contains("see dashboard") ||
+                    t == "insights" || d.contains("professional dashboard")) &&
+                    ScreenInspector.isClickableOrHasClickableParent(n)
+            }
+            if (dashboardBtn != null) {
+                verifyAndTapNode("$platform Dashboard", dashboardBtn)
+                delay(900L)
+            }
+        }
+        return waitForUiStable().fullVisibleText
     }
 
     // ------------------------------------------------------------------------

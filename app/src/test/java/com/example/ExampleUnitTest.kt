@@ -185,4 +185,58 @@ class ExampleUnitTest {
         assertEquals(StepActionType.OPEN_APP, ludo[0].action)
         assertEquals(StepActionType.PLAY_LUDO_TURN, ludo[1].action)
     }
+
+    @Test
+    fun `fallback planner handles camera recognition, whatsapp broadcast, active calls, social shayari & insights, and wake guard`() {
+        val camSteps = planner.fallbackParse("Who is on camera? Recognize me")
+        assertEquals(StepActionType.CAMERA_RECOGNIZE_USER, camSteps.first().action)
+        assertEquals("FRONT", camSteps.first().target)
+
+        val callSteps = planner.fallbackParse("Answer the incoming call")
+        assertEquals(StepActionType.HANDLE_CALL, callSteps.first().action)
+        assertEquals("ANSWER", callSteps.first().target)
+
+        val declineSteps = planner.fallbackParse("Decline call")
+        assertEquals(StepActionType.HANDLE_CALL, declineSteps.first().action)
+        assertEquals("DECLINE", declineSteps.first().target)
+
+        val broadcastSteps = planner.fallbackParse("Open WhatsApp and send hi to all contacts")
+        assertEquals(StepActionType.OPEN_APP, broadcastSteps[0].action)
+        assertEquals(StepActionType.WHATSAPP_BROADCAST, broadcastSteps[1].action)
+        assertEquals("hi", broadcastSteps[1].payload)
+
+        val fbShayari = planner.fallbackParse("Post a heartfelt Hindi Shayari on Facebook")
+        assertEquals(StepActionType.OPEN_APP, fbShayari[0].action)
+        assertEquals(StepActionType.SOCIAL_MEDIA_ACTION, fbShayari[1].action)
+        assertEquals("FACEBOOK", fbShayari[1].target)
+        assertTrue(fbShayari[1].payload.startsWith("POST_SHAYARI"))
+
+        val igGrowth = planner.fallbackParse("Check my Instagram followers and growth insights")
+        assertEquals(StepActionType.OPEN_APP, igGrowth[0].action)
+        assertEquals(StepActionType.SOCIAL_MEDIA_ACTION, igGrowth[1].action)
+        assertEquals("INSTAGRAM", igGrowth[1].target)
+        assertEquals("CHECK_FOLLOWERS", igGrowth[1].payload)
+
+        val (blocked, _) = com.example.voice.VoiceCommandController.applyWakePhraseGuard(
+            rawCommand = "open youtube",
+            guardEnabled = true,
+            manualTrigger = false
+        )
+        assertFalse(blocked)
+
+        val (allowedWake, strippedCmd) = com.example.voice.VoiceCommandController.applyWakePhraseGuard(
+            rawCommand = "Hey Assistant open youtube",
+            guardEnabled = true,
+            manualTrigger = false
+        )
+        assertTrue(allowedWake)
+        assertEquals("open youtube", strippedCmd)
+
+        val (allowedManual, _) = com.example.voice.VoiceCommandController.applyWakePhraseGuard(
+            rawCommand = "open youtube",
+            guardEnabled = true,
+            manualTrigger = true
+        )
+        assertTrue(allowedManual)
+    }
 }

@@ -18,10 +18,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenshotMonitor
+import androidx.compose.material.icons.filled.SettingsApplications
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Card
@@ -77,8 +81,12 @@ fun PermissionsSetupSection(
     onOpenNotificationSettings: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onRequestSafFolder: () -> Unit,
     onRequestScreenVision: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onOpenAppDetailsSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -157,6 +165,26 @@ fun PermissionsSetupSection(
                 )
 
                 PermissionSetupTile(
+                    icon = Icons.Filled.CameraAlt,
+                    title = stringResource(R.string.btn_grant_camera),
+                    description = "Enables on-demand user face detection & greeting and device flashlight torch control.",
+                    isGranted = status.cameraPermissionGranted,
+                    actionLabel = if (status.cameraPermissionGranted) "Granted" else "Grant Camera",
+                    testTag = "btn_setup_camera",
+                    onClick = onRequestCameraPermission
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.FolderOpen,
+                    title = stringResource(R.string.btn_grant_files_saf),
+                    description = "Play-compliant Storage Access Framework folder picker so Assistant 89 can search & inspect files in your chosen folder.",
+                    isGranted = status.safFolderGranted,
+                    actionLabel = if (status.safFolderGranted) "Granted" else "Select Folder",
+                    testTag = "btn_setup_files_saf",
+                    onClick = onRequestSafFolder
+                )
+
+                PermissionSetupTile(
                     icon = Icons.Filled.ScreenshotMonitor,
                     title = stringResource(R.string.btn_enable_screen_vision),
                     description = "Optional on-demand MediaProjection capture for Ludo boards, games, or unlabeled custom views (Android 11+ also uses Accessibility screenshots).",
@@ -177,6 +205,26 @@ fun PermissionsSetupSection(
                         onClick = onRequestNotificationPermission
                     )
                 }
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.BatteryChargingFull,
+                    title = stringResource(R.string.btn_open_battery_settings),
+                    description = "Allow Unrestricted / Don't Optimize battery usage so Overlay, Voice & Notification Listener stay responsive.",
+                    isGranted = status.overlayRunning || status.accessibilityConnected,
+                    actionLabel = "Configure",
+                    testTag = "btn_setup_battery",
+                    onClick = onOpenBatterySettings
+                )
+
+                PermissionSetupTile(
+                    icon = Icons.Filled.SettingsApplications,
+                    title = stringResource(R.string.btn_open_app_details),
+                    description = "Opens Android App Info page for manual Phone, Nearby Devices, or Restricted Settings permissions.",
+                    isGranted = true,
+                    actionLabel = "App Info",
+                    testTag = "btn_setup_app_details",
+                    onClick = onOpenAppDetailsSettings
+                )
             }
         }
     }

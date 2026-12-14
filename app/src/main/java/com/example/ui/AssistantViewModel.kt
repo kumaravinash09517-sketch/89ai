@@ -186,7 +186,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             overlayPermissionGranted = ServiceStatusHelper.isOverlayPermissionGranted(ctx),
             microphonePermissionGranted = ServiceStatusHelper.isMicrophonePermissionGranted(ctx),
             contactsPermissionGranted = ServiceStatusHelper.isContactsPermissionGranted(ctx),
-            notificationPostPermissionGranted = ServiceStatusHelper.isPostNotificationsGranted(ctx)
+            notificationPostPermissionGranted = ServiceStatusHelper.isPostNotificationsGranted(ctx),
+            cameraPermissionGranted = ServiceStatusHelper.isCameraPermissionGranted(ctx),
+            safFolderGranted = ServiceStatusHelper.isSafFolderGranted(ctx)
         )
     }
 
@@ -292,6 +294,46 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val next = !configRepository.currentConfig.voiceTtsEnabled
         configRepository.setVoiceTtsEnabled(next)
         _feedbackMessage.value = if (next) "Spoken AI replies ON" else "Spoken AI replies muted"
+    }
+
+    fun setActionPacingDelay(ms: Long) {
+        val updated = configRepository.setActionPacingDelayMs(ms)
+        AssistantRuntimeHub.addLog(
+            LogLevel.INFO,
+            "Action Pacing Updated",
+            "Verified tap & wait pacing set to ${updated.actionPacingDelayMs}ms."
+        )
+        _feedbackMessage.value = "Action pacing set to ${updated.actionPacingDelayMs}ms"
+    }
+
+    fun toggleWakePhraseGuard() {
+        val next = !configRepository.currentConfig.wakePhraseGuardEnabled
+        configRepository.setWakePhraseGuardEnabled(next)
+        _feedbackMessage.value = if (next) {
+            "Wake-Phrase Guard ON (say \"Hey Assistant …\" in background mode)"
+        } else {
+            "Wake-Phrase Guard OFF (executes all speech directly)"
+        }
+    }
+
+    fun setCustomAvatarUri(uriString: String) {
+        configRepository.setCustomAvatarUri(uriString)
+        _feedbackMessage.value = if (uriString.isBlank()) {
+            "Restored animated Assistant 89 companion avatar."
+        } else {
+            "Updated companion avatar photo."
+        }
+    }
+
+    fun setSafFolderUri(uriString: String) {
+        configRepository.setSafFolderUri(uriString)
+        refreshPermissionStates()
+        AssistantRuntimeHub.addLog(
+            LogLevel.SUCCESS,
+            "SAF Folder Access Granted",
+            "Assistant 89 can search files inside your selected folder."
+        )
+        _feedbackMessage.value = "Folder access granted for file search."
     }
 
     fun saveApiKeyAndDetectModels() {

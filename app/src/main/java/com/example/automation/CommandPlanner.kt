@@ -77,6 +77,10 @@ class CommandPlanner(
                 - CHECK_UTILITY_INFO (target: "WEATHER", "CALENDAR", "LOCATION", "TIME", or "DEVICE", payload: extra query)
                 - GAME_INTERACT (target: game name or button e.g. "Start", payload: tap/swipe instruction)
                 - PLAY_LUDO_TURN (target: goal e.g. "Roll dice and move token")
+                - CAMERA_RECOGNIZE_USER (target: "FRONT" or "BACK", payload: prompt or "Recognize and greet user")
+                - WHATSAPP_BROADCAST (target: comma-separated contact names or "" for visible chats, payload: message text e.g. "hi")
+                - HANDLE_CALL (target: "ANSWER", "DECLINE", "END", or "SPEAKER")
+                - SOCIAL_MEDIA_ACTION (target: "FACEBOOK" or "INSTAGRAM", payload: "POST|text", "POST_SHAYARI|topic", "COMMENT|text", "LIKE", "FOLLOW|target", or "CHECK_FOLLOWERS")
                 - ANSWER_CONVERSATION (target: user question/prompt to answer conversationally)
                 - WAIT (target: milliseconds e.g. "1200")
 
@@ -335,6 +339,38 @@ class CommandPlanner(
             }
         }
 
+        // 0H. Camera Face Recognition / Greet User
+        if (lower.contains("who is on camera") || lower.contains("recognize me") ||
+            lower.contains("look at camera") || lower.contains("camera se") ||
+            lower.contains("see me on camera") || lower.contains("check camera") ||
+            lower.contains("detect face") || lower.contains("pehc")
+        ) {
+            val lens = if (lower.contains("back camera") || lower.contains("rear camera")) "BACK" else "FRONT"
+            add(
+                StepActionType.CAMERA_RECOGNIZE_USER,
+                "Recognize user via $lens camera",
+                target = lens,
+                payload = command
+            )
+            return steps
+        }
+
+        // 0I. Answer / Decline / End / Speaker Call Actions
+        val isHandleCallCommand =
+            Regex("""\b(answer|pick\s*up|accept|receive|decline|reject|end|cut)\b(?:\s+\w+){0,3}\s+\bcall\b""").containsMatchIn(lower) ||
+                lower.contains("hang up") ||
+                ((lower.contains("speaker") || lower.contains("loudspeaker")) && lower.contains("call"))
+        if (isHandleCallCommand) {
+            val callAct = when {
+                lower.contains("answer") || lower.contains("pick") || lower.contains("accept") || lower.contains("receive") -> "ANSWER"
+                lower.contains("decline") || lower.contains("reject") -> "DECLINE"
+                lower.contains("speaker") || lower.contains("loudspeaker") -> "SPEAKER"
+                else -> "END"
+            }
+            add(StepActionType.HANDLE_CALL, "Call action: $callAct", target = callAct)
+            return steps
+        }
+
         // 1. WhatsApp continuous loop
         if ((lower.contains("whatsapp") || lower.contains("chat loop") || lower.contains("auto reply") || lower.contains("auto-reply")) &&
             (lower.contains("loop") || lower.contains("keep chatting") || lower.contains("ongoing") || lower.contains("auto") || lower.contains("chat with"))
@@ -347,6 +383,114 @@ class CommandPlanner(
                 payload = command
             )
             return steps
+        }
+
+        // 1B. WhatsApp Broadcast ("send hi to all contacts", "send message to Rahul and Aman on WhatsApp")
+        val recipientSectionAfterTo = lower.substringAfter(" to ", "")
+        val hasMultipleRecipientsAfterTo = lower.contains("send ") &&
+            recipientSectionAfterTo.isNotBlank() &&
+            (recipientSectionAfterTo.contains(" and ") || recipientSectionAfterTo.contains(","))
+        if (lower.contains("whatsapp") &&
+            (lower.contains("all contacts") || lower.contains("everyone") || lower.contains("broadcast") ||
+                lower.contains("all chats") || lower.contains("multiple") ||
+                hasMultipleRecipientsAfterTo)
+        ) {
+            val msg = extractQuotedOrAfter(command, listOf("saying ", "send ", "message ", "text "))
+                .substringBefore(" to ")
+                .trim()
+                .ifBlank { "Hi!" }
+            val explicitContacts = if (lower.contains("all contacts") || lower.contains("everyone") || lower.contains("all chats")) {
+                ""
+            } else {
+                extractAfterKeywords(command, listOf(" to "))
+                    .replace(Regex("""(?i)\s+on\s+whatsapp.*"""), "")
+                    .split(Regex("""(?i)\s+and\s+|,"""))
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .joinToString(",")
+            }
+            add(StepActionType.OPEN_APP, "Open WhatsApp", target = "WhatsApp")
+            add(
+                StepActionType.WHATSAPP_BROADCAST,
+                if (explicitContacts.isBlank()) "Broadcast \"$msg\" to visible WhatsApp chats"
+                else "Broadcast \"$msg\" to $explicitContacts",
+                target = explicitContacts,
+                payload = msg
+            )
+            return steps
+        }
+
+        // 1C. Social Media (Facebook & Instagram: Post/Shayari, Comment, Like, Follow, Follower Insights)
+        if (lower.contains("facebook") || lower.contains("instagram") || lower.contains("insta")) {
+            val isFb = lower.contains("facebook")
+            val platform = if (isFb) "FACEBOOK" else "INSTAGRAM"
+            val appName = if (isFb) "Facebook" else "Instagram"
+
+            when {
+                lower.contains("follower") || lower.contains("insights") || lower.contains("growth") || lower.contains("dashboard") -> {
+                    add(StepActionType.OPEN_APP, "Open $appName", target = appName)
+                    add(
+                        StepActionType.SOCIAL_MEDIA_ACTION,
+                        "Check $appName followers & insights",
+                        target = platform,
+                        payload = "CHECK_FOLLOWERS"
+                    )
+                    return steps
+                }
+                lower.contains("shayari") || lower.contains("post ") || lower.startsWith("post ") ||
+                    lower.contains("upload post") || lower.contains("write a post") -> {
+                    val customText = extractQuotedOrAfter(command, listOf("saying ", "post ", "shayari about ", "shayari on "))
+                        .replace(Regex("""(?i)\s+on\s+(?:facebook|instagram|insta).*"""), "")
+                        .trim()
+                    val payload = if (lower.contains("shayari") || customText.isBlank() || customText.equals("shayari", true)) {
+                        "POST_SHAYARI|${customText.ifBlank { "heartfelt Hindi Shayari" }}"
+                    } else {
+                        "POST|$customText"
+                    }
+                    add(StepActionType.OPEN_APP, "Open $appName", target = appName)
+                    add(
+                        StepActionType.SOCIAL_MEDIA_ACTION,
+                        if (payload.startsWith("POST_SHAYARI")) "Generate & post Shayari on $appName" else "Post on $appName",
+                        target = platform,
+                        payload = payload
+                    )
+                    return steps
+                }
+                lower.contains("comment") -> {
+                    val text = extractCommentText(command).ifBlank { "Very nice!" }
+                    add(StepActionType.OPEN_APP, "Open $appName", target = appName)
+                    add(
+                        StepActionType.SOCIAL_MEDIA_ACTION,
+                        "Comment on $appName",
+                        target = platform,
+                        payload = "COMMENT|$text"
+                    )
+                    return steps
+                }
+                lower.contains("follow ") -> {
+                    val who = extractAfterKeywords(command, listOf("follow "))
+                        .replace(Regex("""(?i)\s+on\s+(?:facebook|instagram|insta).*"""), "")
+                        .trim()
+                    add(StepActionType.OPEN_APP, "Open $appName", target = appName)
+                    add(
+                        StepActionType.SOCIAL_MEDIA_ACTION,
+                        "Follow ${who.ifBlank { "profile" }} on $appName",
+                        target = platform,
+                        payload = "FOLLOW|$who"
+                    )
+                    return steps
+                }
+                lower.contains("like") -> {
+                    add(StepActionType.OPEN_APP, "Open $appName", target = appName)
+                    add(
+                        StepActionType.SOCIAL_MEDIA_ACTION,
+                        "Like post on $appName",
+                        target = platform,
+                        payload = "LIKE"
+                    )
+                    return steps
+                }
+            }
         }
 
         // 2. Audio / Video Calls (WhatsApp, Phone, Instagram, Facebook)
