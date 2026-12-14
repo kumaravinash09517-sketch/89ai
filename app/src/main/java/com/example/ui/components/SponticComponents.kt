@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
@@ -92,9 +93,10 @@ import com.example.config.Constants
 import com.example.data.AvatarExpression
 import com.example.data.ConversationMessage
 import com.example.data.UserProfileMemory
+import com.example.data.VoiceOutputMode
 import com.example.ui.DashboardUiState
 import com.example.ui.ModelDiscoveryState
-import com.example.ui.avatar.GirlAvatarBadge
+import com.example.ui.avatar.Companion89Badge
 import com.example.ui.theme.SponticCyan
 import com.example.ui.theme.SponticIndigo
 import com.example.ui.theme.StatusAmber
@@ -144,9 +146,8 @@ fun SponticBrandHeader(
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     val logoCd = stringResource(R.string.cd_spontic_logo)
-                    GirlAvatarBadge(
+                    Companion89Badge(
                         expression = activeExpression,
-                        customAvatarUri = uiState.savedConfig.customAvatarUri,
                         size = 60.dp,
                         modifier = Modifier.semantics { contentDescription = logoCd }
                     )
@@ -195,21 +196,30 @@ fun SponticBrandHeader(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HeaderMetricPill(
-                        label = "OVERLAY",
-                        value = if (uiState.serviceStatus.overlayRunning) "Live" else "Off",
-                        accent = if (uiState.serviceStatus.overlayRunning) StatusEmerald else StatusAmber,
+                        label = "24/7 SCREEN",
+                        value = when {
+                            uiState.serviceStatus.liveScreenMonitorActive ->
+                                uiState.screenSnapshot.appDisplayName.ifBlank { "Live" }
+                            uiState.serviceStatus.accessibilityConnected -> "Connected"
+                            else -> "Setup"
+                        },
+                        accent = if (uiState.serviceStatus.liveScreenMonitorActive) StatusEmerald else StatusAmber,
                         modifier = Modifier.weight(1f)
                     )
                     HeaderMetricPill(
-                        label = "SCREEN",
-                        value = uiState.screenSnapshot.appDisplayName.ifBlank { "Ready" },
+                        label = "VOICE",
+                        value = if (uiState.savedConfig.voiceOutputMode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY) {
+                            "Opt 2 • Gemini"
+                        } else {
+                            "Opt 1 • TTS"
+                        },
                         accent = SponticCyan,
                         modifier = Modifier.weight(1f)
                     )
                     HeaderMetricPill(
-                        label = "WA LOOP",
-                        value = if (uiState.savedConfig.autoReplyEnabled) "On" else "Off",
-                        accent = if (uiState.savedConfig.autoReplyEnabled) StatusEmerald else StatusCoral,
+                        label = "OVERLAY",
+                        value = if (uiState.serviceStatus.overlayRunning) "Live" else "Off",
+                        accent = if (uiState.serviceStatus.overlayRunning) StatusEmerald else StatusAmber,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -255,10 +265,7 @@ private fun HeaderMetricPill(
 fun FloatingOverlayControlCard(
     overlayPermissionGranted: Boolean,
     overlayRunning: Boolean,
-    hasCustomAvatar: Boolean,
     onToggleOverlay: () -> Unit,
-    onPickCustomAvatar: () -> Unit,
-    onResetCustomAvatar: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -267,96 +274,63 @@ fun FloatingOverlayControlCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (overlayRunning) StatusEmeraldBg else MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (overlayRunning) StatusEmeraldBg else MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Layers,
-                        contentDescription = null,
-                        tint = if (overlayRunning) StatusEmerald else SponticCyan
-                    )
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Live Companion Overlay",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = when {
-                            !overlayPermissionGranted -> "Tap to grant Overlay permission & float animated companion over apps"
-                            overlayRunning -> "Animated companion live over apps • Waves, speaks & acts hands-free"
-                            else -> "Float animated Assistant 89 companion & panel over any app"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Button(
-                    onClick = onToggleOverlay,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_toggle_overlay"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (overlayRunning) StatusCoral else SponticCyan,
-                        contentColor = if (overlayRunning) Color.White else Color(0xFF07131E)
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.BubbleChart,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (overlayRunning) "Hide" else "Launch",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.Layers,
+                    contentDescription = null,
+                    tint = if (overlayRunning) StatusEmerald else SponticCyan
+                )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "89 Live Companion Overlay",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = when {
+                        !overlayPermissionGranted -> "Grant Overlay permission to float the animated 89 orb over apps"
+                        overlayRunning -> "89 emblem live over apps • 24/7 screen-aware, Voice 2 active"
+                        else -> "Float animated 89 companion & panel over any app"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(
+                onClick = onToggleOverlay,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("btn_toggle_overlay"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (overlayRunning) StatusCoral else SponticCyan,
+                    contentColor = if (overlayRunning) Color.White else Color(0xFF07131E)
+                )
             ) {
-                OutlinedButton(
-                    onClick = onPickCustomAvatar,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_pick_avatar"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Filled.Face, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (hasCustomAvatar) "Change Companion Photo" else "Customize Avatar Photo")
-                }
-                if (hasCustomAvatar) {
-                    TextButton(
-                        onClick = onResetCustomAvatar,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_reset_avatar")
-                    ) {
-                        Text("Reset")
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Filled.BubbleChart,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (overlayRunning) "Hide" else "Launch",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -371,6 +345,8 @@ fun MultiStepCommandCard(
     isExecutingSteps: Boolean,
     continuousVoiceMode: Boolean,
     voiceTtsEnabled: Boolean,
+    voiceOutputMode: VoiceOutputMode,
+    voiceEngineDetail: String,
     wakePhraseGuardEnabled: Boolean,
     actionPacingDelayMs: Long,
     conversation: List<ConversationMessage>,
@@ -380,6 +356,8 @@ fun MultiStepCommandCard(
     onMicClick: () -> Unit,
     onToggleContinuousVoice: () -> Unit,
     onToggleVoiceTts: () -> Unit,
+    onSelectVoiceOutputMode: (VoiceOutputMode) -> Unit,
+    onOpenTtsSettings: () -> Unit,
     onToggleWakeGuard: () -> Unit,
     onSelectPacingDelay: (Long) -> Unit,
     onSampleSelected: (String) -> Unit,
@@ -466,6 +444,65 @@ fun MultiStepCommandCard(
                         selectedLeadingIconColor = SponticCyan
                     )
                 )
+            }
+
+            // Voice Output Engine Selector (Option 2 active by default on startup)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = voiceOutputMode == VoiceOutputMode.DEVICE_TTS,
+                    onClick = { onSelectVoiceOutputMode(VoiceOutputMode.DEVICE_TTS) },
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .heightIn(min = 48.dp)
+                        .testTag("chip_voice_opt1"),
+                    leadingIcon = {
+                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("1. Device TTS") }
+                )
+                FilterChip(
+                    selected = voiceOutputMode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
+                    onClick = { onSelectVoiceOutputMode(VoiceOutputMode.GEMINI_AUDIO_PRIORITY) },
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .testTag("chip_voice_opt2"),
+                    leadingIcon = {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("2. Gemini Audio + TTS") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StatusEmeraldBg,
+                        selectedLabelColor = StatusEmerald,
+                        selectedLeadingIconColor = StatusEmerald
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = voiceEngineDetail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SponticCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onOpenTtsSettings,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_console_tts_setup")
+                ) {
+                    Text("Voice Pack")
+                }
             }
 
             // Action Pacing Delay + Wake Phrase Guard row

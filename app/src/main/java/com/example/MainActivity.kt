@@ -10,7 +10,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -176,20 +175,6 @@ fun Assistant89App(viewModel: AssistantViewModel) {
         }
     }
 
-    val avatarPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            viewModel.setCustomAvatarUri(uri.toString())
-        }
-    }
-
     LaunchedEffect(uiState.feedbackMessage) {
         val msg = uiState.feedbackMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
@@ -296,16 +281,12 @@ fun Assistant89App(viewModel: AssistantViewModel) {
                     onRequestContactsPermission = onRequestContacts,
                     onRequestCameraPermission = onRequestCamera,
                     onRequestSafFolder = { safFolderLauncher.launch(null) },
-                    onPickCustomAvatar = {
-                        avatarPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
                     onOpenOverlaySettings = { ServiceStatusHelper.openOverlaySettings(context) },
                     onOpenAccessibilitySettings = { ServiceStatusHelper.openAccessibilitySettings(context) },
                     onOpenNotificationSettings = { ServiceStatusHelper.openNotificationListenerSettings(context) },
                     onRequestPostNotifications = onRequestPostNotifications,
                     onOpenBatterySettings = { ServiceStatusHelper.openBatteryOptimizationSettings(context) },
+                    onOpenTtsSettings = { ServiceStatusHelper.openTtsSettings(context) },
                     onOpenAppDetailsSettings = { ServiceStatusHelper.openAppDetailsSettings(context) },
                     modifier = Modifier.weight(1f)
                 )
@@ -323,12 +304,12 @@ private fun TabContentContainer(
     onRequestContactsPermission: () -> Unit,
     onRequestCameraPermission: () -> Unit,
     onRequestSafFolder: () -> Unit,
-    onPickCustomAvatar: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onRequestPostNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenTtsSettings: () -> Unit,
     onOpenAppDetailsSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -355,10 +336,7 @@ private fun TabContentContainer(
                     FloatingOverlayControlCard(
                         overlayPermissionGranted = uiState.serviceStatus.overlayPermissionGranted,
                         overlayRunning = uiState.serviceStatus.overlayRunning,
-                        hasCustomAvatar = uiState.savedConfig.customAvatarUri.isNotBlank(),
-                        onToggleOverlay = viewModel::toggleFloatingOverlay,
-                        onPickCustomAvatar = onPickCustomAvatar,
-                        onResetCustomAvatar = { viewModel.setCustomAvatarUri("") }
+                        onToggleOverlay = viewModel::toggleFloatingOverlay
                     )
                     MultiStepCommandCard(
                         commandText = uiState.form.commandInput,
@@ -367,6 +345,8 @@ private fun TabContentContainer(
                         isExecutingSteps = uiState.serviceStatus.isExecutingSteps,
                         continuousVoiceMode = uiState.savedConfig.continuousVoiceMode,
                         voiceTtsEnabled = uiState.savedConfig.voiceTtsEnabled,
+                        voiceOutputMode = uiState.savedConfig.voiceOutputMode,
+                        voiceEngineDetail = uiState.serviceStatus.voiceEngineDetail,
                         wakePhraseGuardEnabled = uiState.savedConfig.wakePhraseGuardEnabled,
                         actionPacingDelayMs = uiState.savedConfig.actionPacingDelayMs,
                         conversation = uiState.conversation,
@@ -376,6 +356,8 @@ private fun TabContentContainer(
                         onMicClick = onMicClick,
                         onToggleContinuousVoice = viewModel::toggleContinuousVoiceMode,
                         onToggleVoiceTts = viewModel::toggleVoiceTts,
+                        onSelectVoiceOutputMode = viewModel::selectVoiceOutputMode,
+                        onOpenTtsSettings = onOpenTtsSettings,
                         onToggleWakeGuard = viewModel::toggleWakePhraseGuard,
                         onSelectPacingDelay = viewModel::setActionPacingDelay,
                         onSampleSelected = { sample ->
@@ -434,6 +416,7 @@ private fun TabContentContainer(
                         onRequestScreenVision = viewModel::requestScreenVisionCapture,
                         onRequestNotificationPermission = onRequestPostNotifications,
                         onOpenBatterySettings = onOpenBatterySettings,
+                        onOpenTtsSettings = onOpenTtsSettings,
                         onOpenAppDetailsSettings = onOpenAppDetailsSettings
                     )
                 }
@@ -441,6 +424,8 @@ private fun TabContentContainer(
                 AssistantTab.LOGS -> {
                     StepExecutionAndLogSection(
                         overlayStatusText = uiState.serviceStatus.overlayStatusText,
+                        liveScreenMonitorActive = uiState.serviceStatus.liveScreenMonitorActive,
+                        verifiedClicksCount = uiState.serviceStatus.verifiedClicksCount,
                         screenSnapshot = uiState.screenSnapshot,
                         steps = uiState.stepQueue,
                         capturedNotifications = uiState.capturedNotifications,

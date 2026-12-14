@@ -13,6 +13,7 @@ object Constants {
     const val KEY_CUSTOM_SYSTEM_PROMPT = "pref_custom_system_prompt"
     const val KEY_CONTINUOUS_VOICE = "pref_continuous_voice"
     const val KEY_VOICE_TTS_ENABLED = "pref_voice_tts_enabled"
+    const val KEY_VOICE_OUTPUT_MODE = "pref_voice_output_mode"
     const val KEY_ACTION_PACING_MS = "pref_action_pacing_ms"
     const val KEY_WAKE_PHRASE_GUARD = "pref_wake_phrase_guard"
     const val KEY_CUSTOM_AVATAR_URI = "pref_custom_avatar_uri"
@@ -21,6 +22,7 @@ object Constants {
     // Empty / Safe Defaults (3.x / 4.x current generation only)
     const val DEFAULT_EMPTY_VALUE = ""
     const val DEFAULT_MODEL = "gemini-3.6-flash"
+    const val DEFAULT_VOICE_OUTPUT_MODE = "GEMINI_AUDIO_PRIORITY"
     const val DEFAULT_ACTION_PACING_MS = 850L
     const val DEFAULT_SYSTEM_PROMPT =
         "You are Assistant 89 by Spontic. Reply naturally, concisely, and helpfully in the same language (Hindi, Hinglish, or English) as the incoming message."
@@ -34,6 +36,14 @@ object Constants {
         "gemini-3.5-flash-lite",
         "gemini-3.1-pro-preview",
         "gemini-3.1-flash-lite-preview",
+        "gemini-4-hydrogen"
+    )
+
+    // Current-generation 3.x / 4.x models checked for native Gemini audio output
+    val FALLBACK_AUDIO_MODEL_PRIORITY: List<String> = listOf(
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-tts-preview",
         "gemini-4-hydrogen"
     )
 

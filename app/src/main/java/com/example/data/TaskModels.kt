@@ -18,6 +18,17 @@ enum class AvatarExpression {
     EMPHATIC_ALERT
 }
 
+/**
+ * Voice reply output mode:
+ * - [DEVICE_TTS] (Option 1): Direct on-device voice pack / Android TextToSpeech.
+ * - [GEMINI_AUDIO_PRIORITY] (Option 2, Startup Default): Prioritizes Gemini natural audio output
+ *   with automatic high-quality device voice pack / TTS fallback.
+ */
+enum class VoiceOutputMode {
+    DEVICE_TTS,
+    GEMINI_AUDIO_PRIORITY
+}
+
 enum class StepActionType {
     OPEN_APP,
     WAIT_FOR_APP,

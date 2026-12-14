@@ -239,4 +239,44 @@ class ExampleUnitTest {
         )
         assertTrue(allowedManual)
     }
+
+    @Test
+    fun `runtime hub tracks 24x7 live screen monitor, verified clicks, voice option 2 default, and task skipping`() {
+        assertEquals(
+            com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
+            AssistantRuntimeHub.serviceStatus.value.voiceOutputMode
+        )
+
+        val beforeClicks = AssistantRuntimeHub.serviceStatus.value.verifiedClicksCount
+        AssistantRuntimeHub.updateLiveScreenMonitor(true)
+        AssistantRuntimeHub.recordVerifiedClick()
+        AssistantRuntimeHub.updateVoiceStatus(
+            mode = com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
+            detail = "Voice 2 Active: Gemini Natural Audio",
+            devicePackReady = true
+        )
+
+        assertTrue(AssistantRuntimeHub.serviceStatus.value.liveScreenMonitorActive)
+        assertEquals(beforeClicks + 1, AssistantRuntimeHub.serviceStatus.value.verifiedClicksCount)
+        assertTrue(AssistantRuntimeHub.serviceStatus.value.deviceVoicePackReady)
+
+        assertTrue(
+            com.example.automation.MultiStepExecutor.shouldSkipDependentStepOnFailure(
+                StepActionType.OPEN_APP,
+                StepActionType.TAP_SUBSCRIBE
+            )
+        )
+        assertTrue(
+            com.example.automation.MultiStepExecutor.shouldSkipDependentStepOnFailure(
+                StepActionType.SELECT_VIDEO,
+                StepActionType.POST_COMMENT
+            )
+        )
+        assertFalse(
+            com.example.automation.MultiStepExecutor.shouldSkipDependentStepOnFailure(
+                StepActionType.TAP_SUBSCRIBE,
+                StepActionType.SELECT_VIDEO
+            )
+        )
+    }
 }

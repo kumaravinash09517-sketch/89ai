@@ -138,4 +138,13 @@ object ServiceStatusHelper {
         }
         context.startActivity(intent)
     }
+
+    fun openTtsSettings(context: Context) {
+        val ttsIntent = Intent("com.android.settings.TTS_SETTINGS").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(ttsIntent) }.onFailure {
+            openAccessibilitySettings(context)
+        }
+    }
 }

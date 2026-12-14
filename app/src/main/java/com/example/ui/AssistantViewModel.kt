@@ -16,10 +16,12 @@ import com.example.data.SecureConfigRepository
 import com.example.data.ServiceRuntimeStatus
 import com.example.data.UserMemoryRepository
 import com.example.data.UserProfileMemory
+import com.example.data.VoiceOutputMode
 import com.example.network.GeminiDirectClient
 import com.example.service.OverlayService
 import com.example.service.ScreenProjectionConsentActivity
 import com.example.service.ServiceStatusHelper
+import com.example.voice.VoiceReplySpeaker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -169,11 +171,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         refreshPermissionStates()
+        val speaker = VoiceReplySpeaker.getInstance(application)
+        speaker.refreshStatus()
         if (AssistantRuntimeHub.logs.value.isEmpty()) {
             AssistantRuntimeHub.addLog(
                 LogLevel.INFO,
                 "Assistant 89 Ready",
-                "Welcome ${initialMemory.preferredAddress}. Full-screen vision, Notification Kundli, memory & 3.x/4.x fallback active."
+                "Welcome ${initialMemory.preferredAddress}. Voice 2 (${initialConfig.voiceOutputMode.name}) active on startup • 3.x/4.x fallback ready."
             )
         }
     }
@@ -294,6 +298,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val next = !configRepository.currentConfig.voiceTtsEnabled
         configRepository.setVoiceTtsEnabled(next)
         _feedbackMessage.value = if (next) "Spoken AI replies ON" else "Spoken AI replies muted"
+    }
+
+    fun selectVoiceOutputMode(mode: VoiceOutputMode) {
+        val updated = configRepository.setVoiceOutputMode(mode)
+        VoiceReplySpeaker.getInstance(getApplication()).refreshStatus()
+        val label = if (updated.voiceOutputMode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY) {
+            "Voice 2: Gemini Natural Audio + TTS Fallback"
+        } else {
+            "Voice 1: Device TTS Voice Pack"
+        }
+        AssistantRuntimeHub.addLog(LogLevel.INFO, "Voice Engine Selected", label)
+        _feedbackMessage.value = "$label active"
     }
 
     fun setActionPacingDelay(ms: Long) {

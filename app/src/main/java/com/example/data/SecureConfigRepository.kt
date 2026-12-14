@@ -25,6 +25,7 @@ data class AssistantConfig(
     val customSystemPrompt: String = Constants.DEFAULT_SYSTEM_PROMPT,
     val continuousVoiceMode: Boolean = false,
     val voiceTtsEnabled: Boolean = true,
+    val voiceOutputMode: VoiceOutputMode = VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
     val actionPacingDelayMs: Long = Constants.DEFAULT_ACTION_PACING_MS,
     val wakePhraseGuardEnabled: Boolean = false,
     val customAvatarUri: String = "",
@@ -42,6 +43,21 @@ data class AssistantConfig(
             .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
             .forEach { combined.add(it) }
         Constants.FALLBACK_MODEL_PRIORITY.forEach { combined.add(it) }
+        return combined.toList()
+    }
+
+    fun orderedAudioCandidateModels(): List<String> {
+        val combined = LinkedHashSet<String>()
+        discoveredModels
+            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) && (it.contains("tts", true) || it.contains("audio", true)) }
+            .forEach { combined.add(it) }
+        if (activeModel.isNotBlank() && Constants.isModernGeminiModel(activeModel)) {
+            combined.add(activeModel)
+        }
+        Constants.FALLBACK_AUDIO_MODEL_PRIORITY.forEach { combined.add(it) }
+        discoveredModels
+            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .forEach { combined.add(it) }
         return combined.toList()
     }
 }
@@ -126,6 +142,13 @@ class SecureConfigRepository private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(voiceTtsEnabled = enabled)
     }
 
+    fun setVoiceOutputMode(mode: VoiceOutputMode): AssistantConfig {
+        prefs.edit().putString(Constants.KEY_VOICE_OUTPUT_MODE, mode.name).apply()
+        val updated = _configFlow.value.copy(voiceOutputMode = mode)
+        _configFlow.value = updated
+        return updated
+    }
+
     fun setActionPacingDelayMs(delayMs: Long): AssistantConfig {
         val clamped = delayMs.coerceIn(250L, 2_500L)
         prefs.edit().putLong(Constants.KEY_ACTION_PACING_MS, clamped).apply()
@@ -185,6 +208,11 @@ class SecureConfigRepository private constructor(context: Context) {
                 .ifBlank { Constants.DEFAULT_SYSTEM_PROMPT }
         val continuousVoice = prefs.getBoolean(Constants.KEY_CONTINUOUS_VOICE, false)
         val voiceTts = prefs.getBoolean(Constants.KEY_VOICE_TTS_ENABLED, true)
+        val rawVoiceMode = prefs.getString(Constants.KEY_VOICE_OUTPUT_MODE, Constants.DEFAULT_VOICE_OUTPUT_MODE)
+            .orEmpty()
+            .trim()
+        val voiceOutputMode = runCatching { VoiceOutputMode.valueOf(rawVoiceMode) }
+            .getOrDefault(VoiceOutputMode.GEMINI_AUDIO_PRIORITY)
         val pacingMs = prefs.getLong(Constants.KEY_ACTION_PACING_MS, Constants.DEFAULT_ACTION_PACING_MS)
             .coerceIn(250L, 2_500L)
         val wakeGuard = prefs.getBoolean(Constants.KEY_WAKE_PHRASE_GUARD, false)
@@ -200,6 +228,7 @@ class SecureConfigRepository private constructor(context: Context) {
             customSystemPrompt = prompt,
             continuousVoiceMode = continuousVoice,
             voiceTtsEnabled = voiceTts,
+            voiceOutputMode = voiceOutputMode,
             actionPacingDelayMs = pacingMs,
             wakePhraseGuardEnabled = wakeGuard,
             customAvatarUri = customAvatar,

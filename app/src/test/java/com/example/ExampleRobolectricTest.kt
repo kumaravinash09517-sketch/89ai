@@ -107,4 +107,27 @@ class ExampleRobolectricTest {
         assertEquals("content://media/picker/0/item/42", updated.customAvatarUri)
         assertTrue(updated.safFolderUri.contains("Download"))
     }
+
+    @Test
+    fun `secure config defaults to second voice option on startup and keeps 3x 4x audio models only`() {
+        val repo = SecureConfigRepository.getInstance(context)
+        val initial = repo.currentConfig
+
+        assertEquals(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY, initial.voiceOutputMode)
+        assertTrue(initial.voiceTtsEnabled)
+
+        val audioModels = initial.orderedAudioCandidateModels()
+        assertTrue(audioModels.isNotEmpty())
+        assertTrue(audioModels.all { Constants.isModernGeminiModel(it) })
+        assertFalse(audioModels.any { it.contains("1.5") || it.contains("2.0") || it.contains("2.5") })
+
+        val switched = repo.setVoiceOutputMode(com.example.data.VoiceOutputMode.DEVICE_TTS)
+        assertEquals(com.example.data.VoiceOutputMode.DEVICE_TTS, switched.voiceOutputMode)
+
+        repo.refreshFromPrefs()
+        assertEquals(com.example.data.VoiceOutputMode.DEVICE_TTS, repo.currentConfig.voiceOutputMode)
+
+        val restored = repo.setVoiceOutputMode(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY)
+        assertEquals(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY, restored.voiceOutputMode)
+    }
 }

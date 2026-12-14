@@ -126,31 +126,51 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
             }
 
             AssistantRuntimeHub.setPlannedSteps(steps)
-            var anyFailed = false
+            var doneCount = 0
+            var failedCount = 0
+            var skippedCount = 0
+            val clicksBeforeRun = AssistantRuntimeHub.serviceStatus.value.verifiedClicksCount
+            var criticalFailureStep: PlannedStep? = null
 
             for (step in steps) {
                 if (AssistantRuntimeHub.isAbortRequested()) break
 
+                val prereq = criticalFailureStep
+                if (prereq != null && shouldSkipDependentStepOnFailure(prereq.action, step.action)) {
+                    skippedCount++
+                    val skipReason = "Skipped: prerequisite \"${prereq.label}\" did not complete"
+                    AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.SKIPPED, skipReason)
+                    AssistantRuntimeHub.addLog(LogLevel.WARNING, "Step ${step.index} Skipped", skipReason)
+                    continue
+                }
+
                 if (!isGreeting || step.index > 1) {
                     AssistantRuntimeHub.setAvatarExpression(AvatarExpression.THINKING_WORKING)
                 }
-                AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.RUNNING, "Inspecting screen readiness…")
+                AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.RUNNING, "Inspecting live screen…")
                 AssistantRuntimeHub.setOverlayStatus("Step ${step.index}/${steps.size}: ${step.label}")
+
+                // Always inspect live screen right before executing the step
+                AssistantAccessibilityService.instance?.refreshScreenSnapshot()
 
                 val result = runSingleStep(step)
                 if (result.isSuccess) {
+                    doneCount++
                     val detail = result.getOrNull().orEmpty().ifBlank { "Completed" }
                     AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.DONE, detail)
                     AssistantRuntimeHub.addLog(LogLevel.SUCCESS, "Step ${step.index}: ${step.label}", detail)
                 } else {
-                    anyFailed = true
+                    failedCount++
                     val reason = result.exceptionOrNull()?.message ?: "Step failed"
                     AssistantRuntimeHub.updateStepStatus(step.id, StepStatus.FAILED, reason)
                     AssistantRuntimeHub.addLog(LogLevel.ERROR, "Step ${step.index} Failed", reason)
                     AssistantRuntimeHub.setAvatarExpression(AvatarExpression.EMPHATIC_ALERT)
+                    if (criticalFailureStep == null && isCriticalPrerequisiteAction(step.action)) {
+                        criticalFailureStep = step
+                    }
                 }
 
-                delay(380L)
+                delay(320L)
             }
 
             cachedRunScreenshotBase64 = null
@@ -161,19 +181,27 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
                 AssistantRuntimeHub.setOverlayStatus("Execution stopped")
             } else {
                 memoryRepo.recordTaskMemory(command)
-                if (!anyFailed && !AssistantRuntimeHub.serviceStatus.value.isSpeakingTts) {
+                val clicksUsed = (AssistantRuntimeHub.serviceStatus.value.verifiedClicksCount - clicksBeforeRun)
+                    .coerceAtLeast(0)
+                if (failedCount == 0 && !AssistantRuntimeHub.serviceStatus.value.isSpeakingTts) {
                     AssistantRuntimeHub.setAvatarExpression(
                         if (isGreeting) AvatarExpression.GREETING_WAVE else AvatarExpression.HAPPY_SUCCESS
                     )
                 }
-                val summaryStatus = if (anyFailed) {
-                    "Finished with warnings • check Step Log"
-                } else if (steps.size == 1 && steps.first().action == StepActionType.ANSWER_CONVERSATION) {
-                    "Replied • Ready"
-                } else {
-                    "All ${steps.size} steps finished"
+                val summaryStatus = when {
+                    failedCount > 0 ->
+                        "Done $doneCount/${steps.size} • $failedCount failed, $skippedCount skipped"
+                    steps.size == 1 && steps.first().action == StepActionType.ANSWER_CONVERSATION ->
+                        "Replied • Ready"
+                    else ->
+                        "Completed $doneCount/${steps.size} steps • $clicksUsed verified clicks"
                 }
                 AssistantRuntimeHub.setOverlayStatus(summaryStatus)
+                AssistantRuntimeHub.addLog(
+                    if (failedCount == 0) LogLevel.SUCCESS else LogLevel.WARNING,
+                    "Task Summary",
+                    summaryStatus
+                )
                 if (configRepo.currentConfig.continuousVoiceMode) {
                     continuousCycleListener?.invoke()
                 }
@@ -1453,10 +1481,12 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
         repeat(attempts) { attempt ->
             if (AssistantRuntimeHub.isAbortRequested()) return false
             if (attempt > 0) {
+                AssistantAccessibilityService.instance?.dismissBlockingPopupIfVisible()
+                AssistantAccessibilityService.instance?.refreshScreenSnapshot()
                 AssistantRuntimeHub.updateStepStatus(
                     step.id,
                     StepStatus.RUNNING,
-                    "Retry ${attempt + 1}/$attempts • waiting for UI…"
+                    "Retry ${attempt + 1}/$attempts • verifying live UI…"
                 )
             }
             if (runCatching { block() }.getOrDefault(false)) return true
@@ -1500,6 +1530,49 @@ class MultiStepExecutor private constructor(private val appContext: Context) {
     companion object {
         @Volatile
         private var instance: MultiStepExecutor? = null
+
+        private val CRITICAL_PREREQUISITES = setOf(
+            StepActionType.OPEN_APP,
+            StepActionType.SEARCH_IN_APP,
+            StepActionType.OPEN_CHANNEL_OR_RESULT,
+            StepActionType.SELECT_VIDEO
+        )
+
+        private val IN_APP_DEPENDENT_ACTIONS = setOf(
+            StepActionType.WAIT_FOR_APP,
+            StepActionType.SEARCH_IN_APP,
+            StepActionType.OPEN_CHANNEL_OR_RESULT,
+            StepActionType.TAP_SUBSCRIBE,
+            StepActionType.SELECT_VIDEO,
+            StepActionType.TAP_LIKE,
+            StepActionType.POST_COMMENT,
+            StepActionType.TAP_ELEMENT,
+            StepActionType.TYPE_TEXT,
+            StepActionType.SCROLL_SCREEN,
+            StepActionType.SEND_WHATSAPP_MESSAGE,
+            StepActionType.WHATSAPP_BROADCAST,
+            StepActionType.SEND_WHATSAPP_MEDIA,
+            StepActionType.AI_TO_AI_CHAT,
+            StepActionType.SOCIAL_MEDIA_ACTION,
+            StepActionType.CODE_APP_AUTOMATE,
+            StepActionType.GAME_INTERACT,
+            StepActionType.PLAY_LUDO_TURN
+        )
+
+        fun isCriticalPrerequisiteAction(action: StepActionType): Boolean {
+            return action in CRITICAL_PREREQUISITES
+        }
+
+        fun shouldSkipDependentStepOnFailure(
+            failedAction: StepActionType,
+            nextAction: StepActionType
+        ): Boolean {
+            if (failedAction !in CRITICAL_PREREQUISITES) return false
+            if (failedAction == StepActionType.SELECT_VIDEO) {
+                return nextAction == StepActionType.TAP_LIKE || nextAction == StepActionType.POST_COMMENT
+            }
+            return nextAction in IN_APP_DEPENDENT_ACTIONS
+        }
 
         fun getInstance(context: Context): MultiStepExecutor {
             return instance ?: synchronized(this) {

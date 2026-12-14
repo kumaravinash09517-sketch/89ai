@@ -28,6 +28,7 @@
     <string name="btn_grant_files_saf">Storage &amp; Folders (SAF)</string>
     <string name="btn_open_battery_settings">Battery Optimization</string>
     <string name="btn_open_app_details">All App Permissions</string>
+    <string name="btn_setup_tts_voices">TTS Voice Pack Setup</string>
 
     <string name="btn_launch_overlay">Launch Floating Overlay</string>
     <string name="btn_hide_overlay">Hide Floating Overlay</string>
@@ -52,10 +53,10 @@
 
     <string name="overlay_channel_name">Assistant 89 Floating Overlay</string>
     <string name="overlay_notification_title">Assistant 89 Live Overlay Active</string>
-    <string name="overlay_notification_text">Tap the floating 89 orb anywhere for live screen-aware voice &amp; multi-step automation.</string>
+    <string name="overlay_notification_text">Tap the floating 89 emblem anywhere for 24/7 live screen inspection, voice &amp; multi-step automation.</string>
 
-    <string name="cd_spontic_logo">Spontic Assistant 89 emblem</string>
+    <string name="cd_spontic_logo">Spontic Assistant 89 animated emblem</string>
     <string name="cd_mic_button">Activate voice command microphone</string>
     <string name="cd_toggle_key_visibility">Toggle API key visibility</string>
-    <string name="cd_overlay_bubble">Assistant 89 floating bubble</string>
+    <string name="cd_overlay_bubble">Assistant 89 floating companion bubble</string>
 </resources>

@@ -33,8 +33,9 @@ import com.example.data.AssistantRuntimeHub
 import com.example.data.AvatarExpression
 import com.example.data.LogLevel
 import com.example.data.SecureConfigRepository
-import com.example.ui.avatar.GirlAvatarView
+import com.example.ui.avatar.Companion89View
 import com.example.voice.VoiceCommandController
+import com.example.voice.VoiceReplySpeaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,8 +45,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Live screen-aware floating assistant overlay (animated GirlAvatarView character + expandable conversational & task panel).
- * Shows current screen context, AI replies, continuous voice toggle, inspect-screen shortcut, camera greeting, and live status.
+ * Live 24/7 screen-aware floating assistant overlay (animated "89" Companion89View emblem + expandable conversational & task panel).
+ * Initializes Voice Option 2 (Gemini Natural Audio + TTS Fallback) immediately on startup.
  */
 class OverlayService : Service() {
 
@@ -54,8 +55,8 @@ class OverlayService : Service() {
     private lateinit var executor: MultiStepExecutor
     private lateinit var configRepo: SecureConfigRepository
 
-    private var bubbleView: GirlAvatarView? = null
-    private var headerAvatarView: GirlAvatarView? = null
+    private var bubbleView: Companion89View? = null
+    private var headerAvatarView: Companion89View? = null
     private var panelView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
@@ -86,6 +87,8 @@ class OverlayService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         executor = MultiStepExecutor.getInstance(this)
         configRepo = SecureConfigRepository.getInstance(this)
+        VoiceReplySpeaker.getInstance(this).refreshStatus()
+        AssistantAccessibilityService.instance?.refreshScreenSnapshot()
         startForegroundNotification()
 
         voiceController = VoiceCommandController(
@@ -148,13 +151,13 @@ class OverlayService : Service() {
         AssistantRuntimeHub.setAvatarExpression(AvatarExpression.GREETING_WAVE)
         AssistantRuntimeHub.addLog(
             LogLevel.SUCCESS,
-            "Live Overlay Active",
-            "Screen-aware animated Assistant 89 companion bubble is now floating."
+            "89 Live Overlay Active",
+            "Animated 89 companion live • ${AssistantRuntimeHub.serviceStatus.value.voiceEngineDetail}"
         )
 
         serviceScope.launch {
             AssistantRuntimeHub.serviceStatus.collectLatest { status ->
-                statusTextView?.text = status.overlayStatusText
+                statusTextView?.text = "${status.overlayStatusText}\n${status.voiceEngineDetail}"
                 val resolvedExpr = when {
                     status.isSpeakingTts -> AvatarExpression.SPEAKING
                     status.isListeningVoice -> AvatarExpression.LISTENING
@@ -174,15 +177,18 @@ class OverlayService : Service() {
         serviceScope.launch {
             AssistantRuntimeHub.screenSnapshot.collectLatest { snap ->
                 val label = snap.appDisplayName.ifBlank { snap.packageName.ifBlank { "Waiting for screen" } }
-                val visionTag = if (AssistantRuntimeHub.serviceStatus.value.screenVisionProjectionActive) "Vision+" else "UI"
-                screenBadgeView?.text = "$visionTag: $label • ${snap.windowCount}w / ${snap.elements.size} nodes"
+                val rt = AssistantRuntimeHub.serviceStatus.value
+                val modeTag = when {
+                    rt.screenVisionProjectionActive -> "24/7 Vision+"
+                    rt.liveScreenMonitorActive -> "24/7 UI"
+                    else -> "UI"
+                }
+                screenBadgeView?.text = "$modeTag: $label • ${snap.windowCount}w / ${snap.elements.size} nodes"
             }
         }
 
         serviceScope.launch {
             configRepo.configFlow.collectLatest { cfg ->
-                bubbleView?.setCustomAvatarUri(cfg.customAvatarUri)
-                headerAvatarView?.setCustomAvatarUri(cfg.customAvatarUri)
                 autoListenButton?.text = if (cfg.continuousVoiceMode) "Auto-Mic: ON" else "Auto-Mic: OFF"
                 autoListenButton?.background = roundedBg(
                     if (cfg.continuousVoiceMode) "#0D473F" else "#1E293B",
@@ -261,10 +267,9 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Draggable Animated Companion Avatar Bubble
-        val bubble = GirlAvatarView(this).apply {
+        // 1. Draggable Animated "89" Companion Emblem Bubble
+        val bubble = Companion89View(this).apply {
             contentDescription = getString(R.string.cd_overlay_bubble)
-            setCustomAvatarUri(configRepo.currentConfig.customAvatarUri)
             setExpression(AvatarExpression.GREETING_WAVE)
             elevation = dp(10).toFloat()
         }
@@ -337,8 +342,7 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val headerAvatar = GirlAvatarView(this).apply {
-            setCustomAvatarUri(configRepo.currentConfig.customAvatarUri)
+        val headerAvatar = Companion89View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
                 rightMargin = dp(8)
             }

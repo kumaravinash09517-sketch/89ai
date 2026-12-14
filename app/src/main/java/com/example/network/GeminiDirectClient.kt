@@ -38,10 +38,27 @@ data class GeminiContent(
 )
 
 @JsonClass(generateAdapter = true)
+data class GeminiPrebuiltVoiceConfig(
+    val voiceName: String = "Aoede"
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiVoiceConfig(
+    val prebuiltVoiceConfig: GeminiPrebuiltVoiceConfig? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiSpeechConfig(
+    val voiceConfig: GeminiVoiceConfig? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class GeminiGenerationConfig(
     val temperature: Double = 0.6,
     val maxOutputTokens: Int = 512,
-    val responseMimeType: String? = null
+    val responseMimeType: String? = null,
+    val responseModalities: List<String>? = null,
+    val speechConfig: GeminiSpeechConfig? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -102,6 +119,12 @@ data class GeminiResult(
     val modelUsed: String
 )
 
+data class GeminiAudioResult(
+    val audioBytes: ByteArray,
+    val mimeType: String,
+    val modelUsed: String
+)
+
 /**
  * Direct on-device Google Gemini API client with live listModels discovery,
  * rapid 503/429/404 model fallback across 3.x/4.x models, multimodal screen vision,
@@ -156,7 +179,6 @@ class GeminiDirectClient {
                         !shortName.contains("embedding") &&
                         !shortName.contains("imagen") &&
                         !shortName.contains("veo") &&
-                        !shortName.contains("tts") &&
                         !shortName.contains("robotics") &&
                         !shortName.contains("computer-use")
                 }
@@ -255,6 +277,90 @@ class GeminiDirectClient {
                     "Model Timeout/Retry",
                     "$model failed (${t.message?.take(55) ?: "network"}), switching fast…"
                 )
+            }
+        }
+        return Result.failure(lastError)
+    }
+
+    /**
+     * Requests natural expressive audio output from current-generation 3.x/4.x Gemini models.
+     * Used as Voice Option 2 (default on startup) with instant device voice-pack TTS fallback.
+     */
+    suspend fun synthesizeNaturalAudioWithGemini(
+        apiKey: String,
+        candidateModels: List<String>,
+        textToSpeak: String,
+        voiceName: String = "Aoede"
+    ): Result<GeminiAudioResult> {
+        val cleanKey = apiKey.trim()
+        val cleanText = textToSpeak.trim().take(480)
+        if (cleanKey.isBlank() || cleanText.isBlank()) {
+            return Result.failure(IllegalArgumentException("API key or text missing for Gemini audio."))
+        }
+
+        val modelsToTry = (candidateModels + Constants.FALLBACK_AUDIO_MODEL_PRIORITY)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .distinct()
+
+        val request = GeminiGenerateRequest(
+            contents = listOf(
+                GeminiContent(
+                    role = "user",
+                    parts = listOf(GeminiPart(text = "Speak naturally and clearly: $cleanText"))
+                )
+            ),
+            generationConfig = GeminiGenerationConfig(
+                temperature = 0.65,
+                maxOutputTokens = 1024,
+                responseModalities = listOf("AUDIO"),
+                speechConfig = GeminiSpeechConfig(
+                    voiceConfig = GeminiVoiceConfig(
+                        prebuiltVoiceConfig = GeminiPrebuiltVoiceConfig(voiceName = voiceName)
+                    )
+                )
+            )
+        )
+
+        var lastError: Throwable = IllegalStateException("No 3.x/4.x Gemini model returned native audio.")
+        for (model in modelsToTry.take(3)) {
+            try {
+                val response = api.generateContent(
+                    model = model,
+                    apiKey = cleanKey,
+                    body = request
+                )
+                if (response.isSuccessful) {
+                    val audioPart = response.body()
+                        ?.candidates
+                        ?.firstOrNull()
+                        ?.content
+                        ?.parts
+                        ?.firstOrNull { p ->
+                            p.inlineData != null &&
+                                p.inlineData.mimeType.startsWith("audio/", ignoreCase = true) &&
+                                p.inlineData.data.isNotBlank()
+                        }?.inlineData
+                    if (audioPart != null) {
+                        val decoded = android.util.Base64.decode(audioPart.data, android.util.Base64.DEFAULT)
+                        if (decoded.isNotEmpty()) {
+                            return Result.success(
+                                GeminiAudioResult(
+                                    audioBytes = decoded,
+                                    mimeType = audioPart.mimeType,
+                                    modelUsed = model
+                                )
+                            )
+                        }
+                    }
+                    lastError = IllegalStateException("Model $model did not return audio inlineData.")
+                } else {
+                    val code = response.code()
+                    lastError = IllegalStateException("[$model audio HTTP $code]")
+                    if (code == 401 || code == 403) break
+                }
+            } catch (t: Throwable) {
+                lastError = t
             }
         }
         return Result.failure(lastError)
@@ -503,6 +609,7 @@ class GeminiDirectClient {
                     lower.contains("3.1") -> s += 120
                     lower.contains("3.0") || lower.contains("gemini-3") -> s += 110
                 }
+                if (lower.contains("tts") || lower.contains("audio")) s -= 8
                 if (lower.contains("flash")) s += 20
                 else if (lower.contains("pro")) s += 10
                 if (lower.contains("lite")) s -= 5

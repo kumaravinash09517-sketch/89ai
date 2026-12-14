@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.SettingsApplications
@@ -86,6 +87,7 @@ fun PermissionsSetupSection(
     onRequestScreenVision: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenTtsSettings: () -> Unit,
     onOpenAppDetailsSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -217,6 +219,16 @@ fun PermissionsSetupSection(
                 )
 
                 PermissionSetupTile(
+                    icon = Icons.Filled.RecordVoiceOver,
+                    title = stringResource(R.string.btn_setup_tts_voices),
+                    description = "Voice Option 2 (Gemini Natural Audio + TTS Fallback) is active on startup. Download or pick high-quality offline Hindi/English TTS voice packs here.",
+                    isGranted = status.deviceVoicePackReady,
+                    actionLabel = if (status.deviceVoicePackReady) "Ready" else "Setup TTS",
+                    testTag = "btn_setup_tts_voices",
+                    onClick = onOpenTtsSettings
+                )
+
+                PermissionSetupTile(
                     icon = Icons.Filled.SettingsApplications,
                     title = stringResource(R.string.btn_open_app_details),
                     description = "Opens Android App Info page for manual Phone, Nearby Devices, or Restricted Settings permissions.",
@@ -306,6 +318,8 @@ private fun PermissionSetupTile(
 @Composable
 fun StepExecutionAndLogSection(
     overlayStatusText: String,
+    liveScreenMonitorActive: Boolean,
+    verifiedClicksCount: Int,
     screenSnapshot: ScreenSnapshot,
     steps: List<PlannedStep>,
     capturedNotifications: List<CapturedNotification>,
@@ -346,7 +360,7 @@ fun StepExecutionAndLogSection(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Overlay Status: $overlayStatusText",
+                            text = "Overlay: $overlayStatusText • Verified Clicks: $verifiedClicksCount",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFD6D4FF)
                         )
@@ -357,13 +371,13 @@ fun StepExecutionAndLogSection(
                             Icon(
                                 imageVector = Icons.Filled.Visibility,
                                 contentDescription = null,
-                                tint = SponticCyan,
+                                tint = if (liveScreenMonitorActive) StatusEmerald else SponticCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = screenSnapshot.summaryText.lines().firstOrNull().orEmpty(),
+                                text = "${if (liveScreenMonitorActive) "[24/7 LIVE] " else ""}${screenSnapshot.summaryText.lines().firstOrNull().orEmpty()}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SponticCyan
+                                color = if (liveScreenMonitorActive) StatusEmerald else SponticCyan
                             )
                         }
                     }
