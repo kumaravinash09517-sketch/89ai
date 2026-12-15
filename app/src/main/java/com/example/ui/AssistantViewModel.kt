@@ -174,10 +174,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val speaker = VoiceReplySpeaker.getInstance(application)
         speaker.refreshStatus()
         if (AssistantRuntimeHub.logs.value.isEmpty()) {
+            val ttsState = if (initialConfig.manualTtsEnabled) "Manual TTS ON" else "Android TTS OFF"
             AssistantRuntimeHub.addLog(
                 LogLevel.INFO,
                 "Assistant 89 Ready",
-                "Welcome ${initialMemory.preferredAddress}. Voice 2 (${initialConfig.voiceOutputMode.name}) active on startup • 3.x/4.x fallback ready."
+                "Welcome ${initialMemory.preferredAddress}. Gemini Natural Voice active ($ttsState) • 3.x/4.x fallback ready."
             )
         }
     }
@@ -297,19 +298,43 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleVoiceTts() {
         val next = !configRepository.currentConfig.voiceTtsEnabled
         configRepository.setVoiceTtsEnabled(next)
-        _feedbackMessage.value = if (next) "Spoken AI replies ON" else "Spoken AI replies muted"
+        _feedbackMessage.value = if (next) "Spoken Gemini replies ON" else "Spoken voice replies muted"
+    }
+
+    fun setManualTtsEnabled(enabled: Boolean) {
+        configRepository.setManualTtsEnabled(enabled)
+        VoiceReplySpeaker.getInstance(getApplication()).refreshStatus()
+        val msg = if (enabled) {
+            "Manual Android TTS enabled in Voice Setup."
+        } else {
+            "Android TTS disabled — strict Gemini natural voice only."
+        }
+        AssistantRuntimeHub.addLog(
+            LogLevel.INFO,
+            if (enabled) "Manual TTS Enabled" else "Strict Gemini Voice Active",
+            msg
+        )
+        _feedbackMessage.value = msg
     }
 
     fun selectVoiceOutputMode(mode: VoiceOutputMode) {
+        if (mode == VoiceOutputMode.DEVICE_TTS && !configRepository.currentConfig.manualTtsEnabled) {
+            _feedbackMessage.value = "Turn ON 'Android Device TTS' manually in Setup → Voice Setup first."
+            return
+        }
         val updated = configRepository.setVoiceOutputMode(mode)
         VoiceReplySpeaker.getInstance(getApplication()).refreshStatus()
         val label = if (updated.voiceOutputMode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY) {
-            "Voice 2: Gemini Natural Audio + TTS Fallback"
+            "Gemini Natural Voice (Warm Companion)"
         } else {
-            "Voice 1: Device TTS Voice Pack"
+            "Manual Device TTS Voice Pack"
         }
         AssistantRuntimeHub.addLog(LogLevel.INFO, "Voice Engine Selected", label)
         _feedbackMessage.value = "$label active"
+    }
+
+    fun retryOrTestGeminiVoice() {
+        VoiceReplySpeaker.getInstance(getApplication()).retryOrTestWarmVoice()
     }
 
     fun setActionPacingDelay(ms: Long) {

@@ -208,10 +208,12 @@ fun SponticBrandHeader(
                     )
                     HeaderMetricPill(
                         label = "VOICE",
-                        value = if (uiState.savedConfig.voiceOutputMode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY) {
-                            "Opt 2 • Gemini"
+                        value = if (uiState.savedConfig.manualTtsEnabled &&
+                            uiState.savedConfig.voiceOutputMode == VoiceOutputMode.DEVICE_TTS
+                        ) {
+                            "Manual TTS"
                         } else {
-                            "Opt 1 • TTS"
+                            "Gemini Warm"
                         },
                         accent = SponticCyan,
                         modifier = Modifier.weight(1f)
@@ -303,7 +305,7 @@ fun FloatingOverlayControlCard(
                 Text(
                     text = when {
                         !overlayPermissionGranted -> "Grant Overlay permission to float the animated 89 orb over apps"
-                        overlayRunning -> "89 emblem live over apps • 24/7 screen-aware, Voice 2 active"
+                        overlayRunning -> "89 emblem live over apps • 24/7 screen-aware, Gemini voice active"
                         else -> "Float animated 89 companion & panel over any app"
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -345,6 +347,7 @@ fun MultiStepCommandCard(
     isExecutingSteps: Boolean,
     continuousVoiceMode: Boolean,
     voiceTtsEnabled: Boolean,
+    manualTtsEnabled: Boolean,
     voiceOutputMode: VoiceOutputMode,
     voiceEngineDetail: String,
     wakePhraseGuardEnabled: Boolean,
@@ -357,7 +360,8 @@ fun MultiStepCommandCard(
     onToggleContinuousVoice: () -> Unit,
     onToggleVoiceTts: () -> Unit,
     onSelectVoiceOutputMode: (VoiceOutputMode) -> Unit,
-    onOpenTtsSettings: () -> Unit,
+    onRetryGeminiVoice: () -> Unit,
+    onOpenVoiceSetup: () -> Unit,
     onToggleWakeGuard: () -> Unit,
     onSelectPacingDelay: (Long) -> Unit,
     onSampleSelected: (String) -> Unit,
@@ -446,34 +450,35 @@ fun MultiStepCommandCard(
                 )
             }
 
-            // Voice Output Engine Selector (Option 2 active by default on startup)
+            // Voice Output Engine Selector (Strict Gemini Natural Voice active on startup)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val deviceTtsSelected = manualTtsEnabled && voiceOutputMode == VoiceOutputMode.DEVICE_TTS
                 FilterChip(
-                    selected = voiceOutputMode == VoiceOutputMode.DEVICE_TTS,
+                    selected = deviceTtsSelected,
                     onClick = { onSelectVoiceOutputMode(VoiceOutputMode.DEVICE_TTS) },
                     modifier = Modifier
-                        .weight(0.85f)
+                        .weight(0.88f)
                         .heightIn(min = 48.dp)
                         .testTag("chip_voice_opt1"),
                     leadingIcon = {
                         Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp))
                     },
-                    label = { Text("1. Device TTS") }
+                    label = { Text(if (manualTtsEnabled) "1. Device TTS" else "1. TTS (Off)") }
                 )
                 FilterChip(
-                    selected = voiceOutputMode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
+                    selected = !deviceTtsSelected,
                     onClick = { onSelectVoiceOutputMode(VoiceOutputMode.GEMINI_AUDIO_PRIORITY) },
                     modifier = Modifier
-                        .weight(1.15f)
+                        .weight(1.12f)
                         .heightIn(min = 48.dp)
                         .testTag("chip_voice_opt2"),
                     leadingIcon = {
                         Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                     },
-                    label = { Text("2. Gemini Audio + TTS") },
+                    label = { Text("2. Gemini Natural Voice") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = StatusEmeraldBg,
                         selectedLabelColor = StatusEmerald,
@@ -485,23 +490,31 @@ fun MultiStepCommandCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = voiceEngineDetail,
                     style = MaterialTheme.typography.labelSmall,
-                    color = SponticCyan,
+                    color = if (voiceEngineDetail.contains("unavailable", ignoreCase = true)) StatusCoral else SponticCyan,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
-                    onClick = onOpenTtsSettings,
+                    onClick = onRetryGeminiVoice,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_console_retry_voice")
+                ) {
+                    Text("Retry")
+                }
+                TextButton(
+                    onClick = onOpenVoiceSetup,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("btn_console_tts_setup")
                 ) {
-                    Text("Voice Pack")
+                    Text("Voice Setup")
                 }
             }
 

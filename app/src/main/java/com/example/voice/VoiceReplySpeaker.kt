@@ -17,17 +17,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 /**
- * Dual-engine voice reply controller for Assistant 89:
- * - Option 2 (DEFAULT on startup): Gemini Natural Audio priority (`VoiceOutputMode.GEMINI_AUDIO_PRIORITY`)
- *   with automatic high-quality Device Voice Pack / Android TTS fallback.
- * - Option 1: Direct Device Voice Pack / Android TTS (`VoiceOutputMode.DEVICE_TTS`).
- * Coordinates `AssistantRuntimeHub.isSpeakingTts` so continuous mic listening pauses cleanly during playback.
+ * Strict Gemini-first voice companion speaker for Assistant 89:
+ * - Primary engine on startup and during all replies: Gemini Natural Audio (`VoiceOutputMode.GEMINI_AUDIO_PRIORITY`)
+ *   using a soft, sweet, warm feminine conversational voice ("Aoede").
+ * - NO automatic robotic Android TextToSpeech (TTS) fallback when Gemini audio fails or is unavailable.
+ * - Android TextToSpeech is ONLY initialized and used if the user explicitly turns ON
+ *   "Android Device TTS (Manual Fallback)" in Setup -> Voice Setup (`manualTtsEnabled = true`).
  */
 class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnInitListener {
 
@@ -36,9 +38,9 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
     private val geminiClient = GeminiDirectClient()
     private val speakerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var tts: TextToSpeech? = TextToSpeech(appContext, this)
+    private var tts: TextToSpeech? = null
     private var isTtsReady = false
-    private var pendingSpeak: Pair<String, (() -> Unit)?>? = null
+    private var pendingTtsSpeak: Pair<String, (() -> Unit)?>? = null
     private var onCompleteCallback: (() -> Unit)? = null
 
     private var activeSpeechJob: Job? = null
@@ -46,21 +48,43 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
     private var activeAudioTrack: AudioTrack? = null
     @Volatile
     private var activeMediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var lastSpokenText: String = ""
 
     init {
-        val startupMode = configRepo.currentConfig.voiceOutputMode
-        AssistantRuntimeHub.updateVoiceStatus(
-            mode = startupMode,
-            detail = formatModeDetail(startupMode, ttsReady = false, hasQualityPack = false),
-            devicePackReady = false
-        )
+        refreshStatus()
+        if (configRepo.currentConfig.manualTtsEnabled) {
+            ensureTtsInitialized()
+        }
+    }
+
+    private fun ensureTtsInitialized() {
+        if (!configRepo.currentConfig.manualTtsEnabled) return
+        if (tts != null) return
+        runCatching {
+            tts = TextToSpeech(appContext, this)
+        }
+    }
+
+    private fun releaseTtsEngineOnly() {
+        pendingTtsSpeak = null
+        isTtsReady = false
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
     }
 
     override fun onInit(status: Int) {
+        if (!configRepo.currentConfig.manualTtsEnabled) {
+            releaseTtsEngineOnly()
+            refreshStatus()
+            return
+        }
+
         if (status == TextToSpeech.SUCCESS) {
             isTtsReady = true
             configureBestDeviceVoice(Locale.getDefault())
-            tts?.setSpeechRate(1.02f)
+            tts?.setSpeechRate(0.98f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     AssistantRuntimeHub.setSpeakingTts(true)
@@ -80,29 +104,17 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
                 }
             })
 
-            val hasQualityPack = hasInstalledVoicePack()
-            val mode = configRepo.currentConfig.voiceOutputMode
-            AssistantRuntimeHub.updateVoiceStatus(
-                mode = mode,
-                detail = formatModeDetail(mode, ttsReady = true, hasQualityPack = hasQualityPack),
-                devicePackReady = hasQualityPack
-            )
-
-            pendingSpeak?.let { (text, cb) ->
-                pendingSpeak = null
-                speak(text, cb)
+            refreshStatus()
+            pendingTtsSpeak?.let { (text, cb) ->
+                pendingTtsSpeak = null
+                if (configRepo.currentConfig.manualTtsEnabled) {
+                    speakViaDeviceTts(text, cb)
+                } else {
+                    cb?.invoke()
+                }
             }
         } else {
-            val mode = configRepo.currentConfig.voiceOutputMode
-            AssistantRuntimeHub.updateVoiceStatus(
-                mode = mode,
-                detail = if (mode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY) {
-                    "Voice 2 Active: Gemini Audio (Install TTS pack in Setup for offline fallback)"
-                } else {
-                    "Device TTS unavailable • Install voice pack in Setup"
-                },
-                devicePackReady = false
-            )
+            refreshStatus()
         }
     }
 
@@ -113,62 +125,175 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
             return
         }
 
+        lastSpokenText = clean
         stopPlaybackOnly()
         onCompleteCallback = onComplete
 
         val cfg = configRepo.currentConfig
-        val mode = cfg.voiceOutputMode
+        val manualTtsOn = cfg.manualTtsEnabled
+        val mode = if (!manualTtsOn && cfg.voiceOutputMode == VoiceOutputMode.DEVICE_TTS) {
+            VoiceOutputMode.GEMINI_AUDIO_PRIORITY
+        } else {
+            cfg.voiceOutputMode
+        }
 
-        if (mode == VoiceOutputMode.GEMINI_AUDIO_PRIORITY && cfg.isReadyForGemini) {
-            AssistantRuntimeHub.setSpeakingTts(true)
-            AssistantRuntimeHub.updateVoiceStatus(
-                mode = mode,
-                detail = "Voice 2: Synthesizing Gemini natural audio…",
-                devicePackReady = hasInstalledVoicePack()
-            )
-            activeSpeechJob = speakerScope.launch {
+        // Explicit user-selected Device TTS (only possible when user enabled TTS in Voice Setup)
+        if (manualTtsOn && mode == VoiceOutputMode.DEVICE_TTS) {
+            speakViaDeviceTts(clean, onComplete)
+            return
+        }
+
+        // Strict Gemini Natural Voice path
+        if (!cfg.isReadyForGemini) {
+            if (manualTtsOn) {
+                AssistantRuntimeHub.updateVoiceStatus(
+                    mode = mode,
+                    manualTtsEnabled = true,
+                    detail = "Using Manual Device TTS (Gemini key not saved)",
+                    devicePackReady = hasInstalledVoicePack()
+                )
+                speakViaDeviceTts(clean, onComplete)
+            } else {
+                AssistantRuntimeHub.updateVoiceStatus(
+                    mode = mode,
+                    manualTtsEnabled = false,
+                    detail = "Gemini Voice needs API Key • Android TTS OFF",
+                    devicePackReady = false
+                )
+                AssistantRuntimeHub.setOverlayStatus("Gemini voice needs API key (TTS OFF)")
+                AssistantRuntimeHub.addLog(
+                    LogLevel.WARNING,
+                    "Gemini Voice Unavailable",
+                    "Save your Gemini API Key for warm Gemini voice output. Manual Android TTS is OFF."
+                )
+                AssistantRuntimeHub.setSpeakingTts(false)
+                val cb = onCompleteCallback
+                onCompleteCallback = null
+                cb?.invoke()
+            }
+            return
+        }
+
+        AssistantRuntimeHub.setSpeakingTts(true)
+        AssistantRuntimeHub.updateVoiceStatus(
+            mode = mode,
+            manualTtsEnabled = manualTtsOn,
+            detail = "Gemini Voice • Speaking softly & naturally…",
+            devicePackReady = hasInstalledVoicePack()
+        )
+
+        activeSpeechJob = speakerScope.launch {
+            var lastErrorMsg = "Gemini audio unavailable"
+            val audioCandidates = cfg.orderedAudioCandidateModels()
+
+            // Attempt 1 + 1 clean Gemini retry (never silently drops to robotic TTS)
+            for (attempt in 1..2) {
+                if (activeSpeechJob?.isCancelled == true) return@launch
+                if (attempt == 2) {
+                    val ttsTag = if (configRepo.currentConfig.manualTtsEnabled) "retry" else "TTS OFF"
+                    AssistantRuntimeHub.updateVoiceStatus(
+                        mode = mode,
+                        manualTtsEnabled = configRepo.currentConfig.manualTtsEnabled,
+                        detail = "Gemini voice retrying cleanly ($ttsTag)…",
+                        devicePackReady = hasInstalledVoicePack()
+                    )
+                    AssistantRuntimeHub.addLog(
+                        LogLevel.WARNING,
+                        "Gemini Voice Retry",
+                        "Retrying Gemini natural voice cleanly ($lastErrorMsg) — no robotic TTS fallback."
+                    )
+                    delay(450L)
+                }
+
                 val audioRes = geminiClient.synthesizeNaturalAudioWithGemini(
                     apiKey = cfg.geminiApiKey,
-                    candidateModels = cfg.orderedAudioCandidateModels(),
-                    textToSpeak = clean
+                    candidateModels = audioCandidates,
+                    textToSpeak = clean,
+                    voiceName = "Aoede"
                 )
                 val result = audioRes.getOrNull()
                 if (result != null && activeSpeechJob?.isCancelled != true) {
                     AssistantRuntimeHub.updateVoiceStatus(
                         mode = mode,
-                        detail = "Voice 2: Playing Gemini natural audio (${result.modelUsed})",
+                        manualTtsEnabled = configRepo.currentConfig.manualTtsEnabled,
+                        detail = "Gemini Natural Voice (${result.modelUsed}) • Warm Tone",
                         devicePackReady = hasInstalledVoicePack()
                     )
                     val played = playGeminiAudioBytes(result.audioBytes, result.mimeType)
                     if (played) {
                         AssistantRuntimeHub.setSpeakingTts(false)
                         withContext(Dispatchers.Main) {
-                            onCompleteCallback?.invoke()
+                            val cb = onCompleteCallback
                             onCompleteCallback = null
+                            cb?.invoke()
                         }
                         return@launch
+                    } else {
+                        lastErrorMsg = "Audio playback buffer error"
                     }
+                } else {
+                    lastErrorMsg = audioRes.exceptionOrNull()?.message?.take(70)
+                        ?: "Model did not return audio stream"
                 }
+            }
 
-                // Instant automatic fallback to highest-quality device voice pack / TTS
+            // Gemini audio unavailable after retry
+            val latestManualTts = configRepo.currentConfig.manualTtsEnabled
+            if (latestManualTts) {
                 AssistantRuntimeHub.updateVoiceStatus(
                     mode = mode,
-                    detail = "Voice 2 Active: Gemini Audio + Device Voice Fallback",
+                    manualTtsEnabled = true,
+                    detail = "Gemini audio failed ($lastErrorMsg) • Using Manual TTS",
                     devicePackReady = hasInstalledVoicePack()
+                )
+                AssistantRuntimeHub.addLog(
+                    LogLevel.WARNING,
+                    "Manual TTS Fallback Used",
+                    "Gemini audio unavailable ($lastErrorMsg); using user-enabled Device TTS."
                 )
                 withContext(Dispatchers.Main) {
                     speakViaDeviceTts(clean, onCompleteCallback)
                 }
+            } else {
+                // Strict rule: DO NOT fall back to Android TTS when manual TTS is OFF!
+                AssistantRuntimeHub.updateVoiceStatus(
+                    mode = VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
+                    manualTtsEnabled = false,
+                    detail = "Gemini voice unavailable • Android TTS OFF (tap Retry)",
+                    devicePackReady = false
+                )
+                AssistantRuntimeHub.setOverlayStatus("Gemini voice unavailable • Android TTS OFF")
+                AssistantRuntimeHub.addLog(
+                    LogLevel.ERROR,
+                    "Gemini Voice Unavailable",
+                    "Gemini natural voice failed after retry ($lastErrorMsg). Automatic Android TTS fallback is OFF (enable manually in Setup → Voice Setup if desired)."
+                )
+                AssistantRuntimeHub.setSpeakingTts(false)
+                withContext(Dispatchers.Main) {
+                    val cb = onCompleteCallback
+                    onCompleteCallback = null
+                    cb?.invoke()
+                }
             }
-            return
         }
+    }
 
-        speakViaDeviceTts(clean, onComplete)
+    fun retryOrTestWarmVoice() {
+        val sample = lastSpokenText.ifBlank {
+            "Hi! I'm Assistant 89, speaking softly and naturally with Gemini voice."
+        }
+        speak(sample)
     }
 
     private fun speakViaDeviceTts(clean: String, onComplete: (() -> Unit)?) {
+        if (!configRepo.currentConfig.manualTtsEnabled) {
+            AssistantRuntimeHub.setSpeakingTts(false)
+            onComplete?.invoke()
+            return
+        }
+        ensureTtsInitialized()
         if (!isTtsReady) {
-            pendingSpeak = clean to onComplete
+            pendingTtsSpeak = clean to onComplete
             AssistantRuntimeHub.setSpeakingTts(false)
             return
         }
@@ -182,11 +307,12 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
             AssistantRuntimeHub.setSpeakingTts(false)
             AssistantRuntimeHub.addLog(
                 LogLevel.WARNING,
-                "Voice Fallback Notice",
+                "Manual TTS Notice",
                 "Device TTS returned error; check Voice Pack Setup in Android TTS Settings."
             )
-            onCompleteCallback?.invoke()
+            val cb = onCompleteCallback
             onCompleteCallback = null
+            cb?.invoke()
         }
     }
 
@@ -329,32 +455,43 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
 
     private fun formatModeDetail(
         mode: VoiceOutputMode,
+        manualTtsEnabled: Boolean,
         ttsReady: Boolean,
         hasQualityPack: Boolean
     ): String {
+        if (!manualTtsEnabled) {
+            return "Gemini Natural Voice Active • Warm Companion (Android TTS OFF)"
+        }
         return when (mode) {
             VoiceOutputMode.GEMINI_AUDIO_PRIORITY -> {
                 val fb = when {
-                    hasQualityPack -> "Device Voice Pack ready"
+                    hasQualityPack -> "Manual TTS fallback ready"
                     ttsReady -> "System TTS fallback ready"
-                    else -> "Setup TTS voice pack if offline"
+                    else -> "Manual TTS initializing"
                 }
-                "Voice 2 Active: Gemini Natural Audio • $fb"
+                "Gemini Natural Voice + $fb"
             }
             VoiceOutputMode.DEVICE_TTS -> {
-                if (hasQualityPack) "Voice 1 Active: Device Voice Pack"
-                else if (ttsReady) "Voice 1 Active: System TTS"
-                else "Voice 1: Check Android TTS Setup"
+                if (hasQualityPack) "Manual Device Voice Pack Active"
+                else if (ttsReady) "Manual System TTS Active"
+                else "Manual Device TTS • Check Setup"
             }
         }
     }
 
     fun refreshStatus() {
-        val mode = configRepo.currentConfig.voiceOutputMode
-        val packReady = hasInstalledVoicePack()
+        val cfg = configRepo.currentConfig
+        val manualOn = cfg.manualTtsEnabled
+        if (manualOn) {
+            ensureTtsInitialized()
+        } else {
+            releaseTtsEngineOnly()
+        }
+        val packReady = if (manualOn) hasInstalledVoicePack() else false
         AssistantRuntimeHub.updateVoiceStatus(
-            mode = mode,
-            detail = formatModeDetail(mode, isTtsReady, packReady),
+            mode = cfg.voiceOutputMode,
+            manualTtsEnabled = manualOn,
+            detail = formatModeDetail(cfg.voiceOutputMode, manualOn, isTtsReady, packReady),
             devicePackReady = packReady
         )
     }
@@ -373,15 +510,14 @@ class VoiceReplySpeaker private constructor(context: Context) : TextToSpeech.OnI
 
     fun stop() {
         onCompleteCallback = null
-        pendingSpeak = null
+        pendingTtsSpeak = null
         stopPlaybackOnly()
         AssistantRuntimeHub.setSpeakingTts(false)
     }
 
     fun release() {
         stop()
-        runCatching { tts?.shutdown() }
-        tts = null
+        releaseTtsEngineOnly()
     }
 
     companion object {

@@ -287,6 +287,7 @@ fun Assistant89App(viewModel: AssistantViewModel) {
                     onRequestPostNotifications = onRequestPostNotifications,
                     onOpenBatterySettings = { ServiceStatusHelper.openBatteryOptimizationSettings(context) },
                     onOpenTtsSettings = { ServiceStatusHelper.openTtsSettings(context) },
+                    onOpenVoiceSetup = { currentTab = AssistantTab.SETUP },
                     onOpenAppDetailsSettings = { ServiceStatusHelper.openAppDetailsSettings(context) },
                     modifier = Modifier.weight(1f)
                 )
@@ -310,6 +311,7 @@ private fun TabContentContainer(
     onRequestPostNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenTtsSettings: () -> Unit,
+    onOpenVoiceSetup: () -> Unit,
     onOpenAppDetailsSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -345,6 +347,7 @@ private fun TabContentContainer(
                         isExecutingSteps = uiState.serviceStatus.isExecutingSteps,
                         continuousVoiceMode = uiState.savedConfig.continuousVoiceMode,
                         voiceTtsEnabled = uiState.savedConfig.voiceTtsEnabled,
+                        manualTtsEnabled = uiState.savedConfig.manualTtsEnabled,
                         voiceOutputMode = uiState.savedConfig.voiceOutputMode,
                         voiceEngineDetail = uiState.serviceStatus.voiceEngineDetail,
                         wakePhraseGuardEnabled = uiState.savedConfig.wakePhraseGuardEnabled,
@@ -357,7 +360,8 @@ private fun TabContentContainer(
                         onToggleContinuousVoice = viewModel::toggleContinuousVoiceMode,
                         onToggleVoiceTts = viewModel::toggleVoiceTts,
                         onSelectVoiceOutputMode = viewModel::selectVoiceOutputMode,
-                        onOpenTtsSettings = onOpenTtsSettings,
+                        onRetryGeminiVoice = viewModel::retryOrTestGeminiVoice,
+                        onOpenVoiceSetup = onOpenVoiceSetup,
                         onToggleWakeGuard = viewModel::toggleWakePhraseGuard,
                         onSelectPacingDelay = viewModel::setActionPacingDelay,
                         onSampleSelected = { sample ->
@@ -406,6 +410,9 @@ private fun TabContentContainer(
                 AssistantTab.SETUP -> {
                     PermissionsSetupSection(
                         status = uiState.serviceStatus,
+                        manualTtsEnabled = uiState.savedConfig.manualTtsEnabled,
+                        onToggleManualTts = viewModel::setManualTtsEnabled,
+                        onRetryGeminiVoice = viewModel::retryOrTestGeminiVoice,
                         onOpenOverlaySettings = onOpenOverlaySettings,
                         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onOpenNotificationSettings = onOpenNotificationSettings,

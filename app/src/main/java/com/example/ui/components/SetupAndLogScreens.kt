@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -44,6 +46,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,6 +81,9 @@ import com.example.ui.theme.StatusEmeraldBg
 @Composable
 fun PermissionsSetupSection(
     status: ServiceRuntimeStatus,
+    manualTtsEnabled: Boolean,
+    onToggleManualTts: (Boolean) -> Unit,
+    onRetryGeminiVoice: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -95,6 +102,149 @@ fun PermissionsSetupSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Dedicated Voice Setup Card (Gemini Natural Voice Only by default; Manual TTS Switch OFF)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_voice_setup"),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, SponticCyan.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SponticCyan)
+                        Text(
+                            text = "Voice Setup (Gemini Primary)",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (!manualTtsEnabled) StatusEmeraldBg else StatusAmberBg
+                    ) {
+                        Text(
+                            text = if (!manualTtsEnabled) "Gemini Only" else "Manual TTS On",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (!manualTtsEnabled) StatusEmerald else StatusAmber,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Assistant 89 uses Gemini natural warm voice by default (soft, expressive companion delivery). Automatic fallback to robotic Android TTS is OFF unless you manually enable it below.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = status.voiceEngineDetail,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SponticCyan,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (manualTtsEnabled) StatusAmber.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleManualTts(!manualTtsEnabled) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Android Device TTS (Manual Fallback)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (manualTtsEnabled) {
+                                    "ON — Local Android TTS allowed if Gemini audio fails or Option 1 is selected."
+                                } else {
+                                    "OFF (Default) — Never falls back to robotic Android TTS automatically."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = manualTtsEnabled,
+                            onCheckedChange = onToggleManualTts,
+                            modifier = Modifier.testTag("switch_manual_tts_fallback"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF07131E),
+                                checkedTrackColor = StatusAmber
+                            )
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRetryGeminiVoice,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_test_gemini_voice"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test / Retry Voice")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenTtsSettings,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_setup_tts_voices"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("TTS Voice Packs")
+                    }
+                }
+            }
+        }
+
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -216,16 +366,6 @@ fun PermissionsSetupSection(
                     actionLabel = "Configure",
                     testTag = "btn_setup_battery",
                     onClick = onOpenBatterySettings
-                )
-
-                PermissionSetupTile(
-                    icon = Icons.Filled.RecordVoiceOver,
-                    title = stringResource(R.string.btn_setup_tts_voices),
-                    description = "Voice Option 2 (Gemini Natural Audio + TTS Fallback) is active on startup. Download or pick high-quality offline Hindi/English TTS voice packs here.",
-                    isGranted = status.deviceVoicePackReady,
-                    actionLabel = if (status.deviceVoicePackReady) "Ready" else "Setup TTS",
-                    testTag = "btn_setup_tts_voices",
-                    onClick = onOpenTtsSettings
                 )
 
                 PermissionSetupTile(

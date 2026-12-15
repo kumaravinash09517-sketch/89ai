@@ -246,19 +246,21 @@ class ExampleUnitTest {
             com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
             AssistantRuntimeHub.serviceStatus.value.voiceOutputMode
         )
+        assertFalse(AssistantRuntimeHub.serviceStatus.value.manualTtsEnabled)
 
         val beforeClicks = AssistantRuntimeHub.serviceStatus.value.verifiedClicksCount
         AssistantRuntimeHub.updateLiveScreenMonitor(true)
         AssistantRuntimeHub.recordVerifiedClick()
         AssistantRuntimeHub.updateVoiceStatus(
             mode = com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
-            detail = "Voice 2 Active: Gemini Natural Audio",
-            devicePackReady = true
+            manualTtsEnabled = false,
+            detail = "Gemini Natural Voice Active • Warm Companion (Android TTS OFF)",
+            devicePackReady = false
         )
 
         assertTrue(AssistantRuntimeHub.serviceStatus.value.liveScreenMonitorActive)
         assertEquals(beforeClicks + 1, AssistantRuntimeHub.serviceStatus.value.verifiedClicksCount)
-        assertTrue(AssistantRuntimeHub.serviceStatus.value.deviceVoicePackReady)
+        assertFalse(AssistantRuntimeHub.serviceStatus.value.manualTtsEnabled)
 
         assertTrue(
             com.example.automation.MultiStepExecutor.shouldSkipDependentStepOnFailure(

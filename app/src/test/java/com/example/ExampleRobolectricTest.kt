@@ -109,11 +109,12 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `secure config defaults to second voice option on startup and keeps 3x 4x audio models only`() {
+    fun `secure config defaults to strict Gemini voice with manual TTS OFF and keeps 3x 4x audio models only`() {
         val repo = SecureConfigRepository.getInstance(context)
         val initial = repo.currentConfig
 
         assertEquals(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY, initial.voiceOutputMode)
+        assertFalse(initial.manualTtsEnabled)
         assertTrue(initial.voiceTtsEnabled)
 
         val audioModels = initial.orderedAudioCandidateModels()
@@ -121,13 +122,46 @@ class ExampleRobolectricTest {
         assertTrue(audioModels.all { Constants.isModernGeminiModel(it) })
         assertFalse(audioModels.any { it.contains("1.5") || it.contains("2.0") || it.contains("2.5") })
 
+        // Even if DEVICE_TTS is saved while manualTtsEnabled is false, refresh forces Gemini Primary
+        repo.setVoiceOutputMode(com.example.data.VoiceOutputMode.DEVICE_TTS)
+        repo.refreshFromPrefs()
+        assertEquals(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY, repo.currentConfig.voiceOutputMode)
+
+        // Enabling manual TTS explicitly in Voice Setup allows selecting DEVICE_TTS
+        repo.setManualTtsEnabled(true)
         val switched = repo.setVoiceOutputMode(com.example.data.VoiceOutputMode.DEVICE_TTS)
+        assertTrue(switched.manualTtsEnabled)
         assertEquals(com.example.data.VoiceOutputMode.DEVICE_TTS, switched.voiceOutputMode)
 
         repo.refreshFromPrefs()
+        assertTrue(repo.currentConfig.manualTtsEnabled)
         assertEquals(com.example.data.VoiceOutputMode.DEVICE_TTS, repo.currentConfig.voiceOutputMode)
 
-        val restored = repo.setVoiceOutputMode(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY)
-        assertEquals(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY, restored.voiceOutputMode)
+        // Disabling manual TTS automatically restores Gemini Natural Voice
+        val reverted = repo.setManualTtsEnabled(false)
+        assertFalse(reverted.manualTtsEnabled)
+        assertEquals(com.example.data.VoiceOutputMode.GEMINI_AUDIO_PRIORITY, reverted.voiceOutputMode)
+    }
+
+    @Test
+    fun `voice speaker never falls back to robotic TTS when manualTtsEnabled is false`() {
+        val repo = SecureConfigRepository.getInstance(context)
+        repo.setManualTtsEnabled(false)
+        com.example.data.AssistantRuntimeHub.clearLogs()
+
+        var callbackCalled = false
+        val speaker = com.example.voice.VoiceReplySpeaker.getInstance(context)
+        speaker.refreshStatus()
+        speaker.speak("Namaste Avinash sir") {
+            callbackCalled = true
+        }
+
+        assertTrue(callbackCalled)
+        assertFalse(com.example.data.AssistantRuntimeHub.serviceStatus.value.manualTtsEnabled)
+        assertTrue(
+            com.example.data.AssistantRuntimeHub.logs.value.any {
+                it.title.contains("Gemini Voice Unavailable", ignoreCase = true)
+            }
+        )
     }
 }

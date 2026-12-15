@@ -50,14 +50,15 @@ data class ServiceRuntimeStatus(
     val isListeningVoice: Boolean = false,
     val isSpeakingTts: Boolean = false,
     val voiceOutputMode: VoiceOutputMode = VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
-    val voiceEngineDetail: String = "Voice 2 Active: Gemini Natural Audio + TTS Fallback",
+    val manualTtsEnabled: Boolean = false,
+    val voiceEngineDetail: String = "Gemini Natural Voice Active • Warm Companion (TTS OFF)",
     val deviceVoicePackReady: Boolean = false,
     val liveScreenMonitorActive: Boolean = false,
     val lastScreenRefreshMs: Long = 0L,
     val verifiedClicksCount: Int = 0,
     val avatarExpression: AvatarExpression = AvatarExpression.IDLE,
     val activeMicOwner: String = "",
-    val overlayStatusText: String = "89 Ready • Live screen & Voice 2 active",
+    val overlayStatusText: String = "89 Ready • Live screen & Gemini Voice active",
     val latestAssistantReply: String = "",
     val activeConversationsCount: Int = 0,
     val totalRepliesSent: Int = 0,
@@ -259,11 +260,13 @@ object AssistantRuntimeHub {
 
     fun updateVoiceStatus(
         mode: VoiceOutputMode = _serviceStatus.value.voiceOutputMode,
+        manualTtsEnabled: Boolean = _serviceStatus.value.manualTtsEnabled,
         detail: String = _serviceStatus.value.voiceEngineDetail,
         devicePackReady: Boolean = _serviceStatus.value.deviceVoicePackReady
     ) {
         _serviceStatus.value = _serviceStatus.value.copy(
             voiceOutputMode = mode,
+            manualTtsEnabled = manualTtsEnabled,
             voiceEngineDetail = detail,
             deviceVoicePackReady = devicePackReady
         )

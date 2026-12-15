@@ -284,7 +284,7 @@ class GeminiDirectClient {
 
     /**
      * Requests natural expressive audio output from current-generation 3.x/4.x Gemini models.
-     * Used as Voice Option 2 (default on startup) with instant device voice-pack TTS fallback.
+     * Styled with a soft, sweet, warm, expressive feminine companion delivery.
      */
     suspend fun synthesizeNaturalAudioWithGemini(
         apiKey: String,
@@ -293,7 +293,7 @@ class GeminiDirectClient {
         voiceName: String = "Aoede"
     ): Result<GeminiAudioResult> {
         val cleanKey = apiKey.trim()
-        val cleanText = textToSpeak.trim().take(480)
+        val cleanText = textToSpeak.trim().take(520)
         if (cleanKey.isBlank() || cleanText.isBlank()) {
             return Result.failure(IllegalArgumentException("API key or text missing for Gemini audio."))
         }
@@ -303,15 +303,28 @@ class GeminiDirectClient {
             .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
             .distinct()
 
+        val voiceInstruction = GeminiContent(
+            role = "user",
+            parts = listOf(
+                GeminiPart(
+                    text = "You are Assistant 89, a soft, sweet, warm, caring female AI companion. " +
+                        "Speak naturally with gentle warmth, expressive feminine tone, caring friendliness, " +
+                        "smooth natural pacing, and lifelike conversational intonation—never stiff or mechanical. " +
+                        "Deliver the exact message aloud naturally in its language (Hindi, Hinglish, or English) without extra commentary."
+                )
+            )
+        )
+
         val request = GeminiGenerateRequest(
             contents = listOf(
                 GeminiContent(
                     role = "user",
-                    parts = listOf(GeminiPart(text = "Speak naturally and clearly: $cleanText"))
+                    parts = listOf(GeminiPart(text = cleanText))
                 )
             ),
+            systemInstruction = voiceInstruction,
             generationConfig = GeminiGenerationConfig(
-                temperature = 0.65,
+                temperature = 0.7,
                 maxOutputTokens = 1024,
                 responseModalities = listOf("AUDIO"),
                 speechConfig = GeminiSpeechConfig(
@@ -323,7 +336,7 @@ class GeminiDirectClient {
         )
 
         var lastError: Throwable = IllegalStateException("No 3.x/4.x Gemini model returned native audio.")
-        for (model in modelsToTry.take(3)) {
+        for (model in modelsToTry) {
             try {
                 val response = api.generateContent(
                     model = model,
@@ -376,8 +389,8 @@ class GeminiDirectClient {
         screenshotBase64: String? = null
     ): Result<GeminiResult> {
         val systemPrompt = buildString {
-            append("You are Assistant 89 by Spontic, a fast, friendly, full-screen-aware Android AI assistant. ")
-            append("Answer in the user's language (English, Hindi, or Hinglish) clearly and concisely in 1-4 sentences unless they asked for code or detailed steps. ")
+            append("You are Assistant 89 by Spontic, a soft, sweet, warm, caring, full-screen-aware Android AI companion. ")
+            append("Reply naturally and expressively with gentle warmth and conversational flow—never stiff or mechanical—in the user's language (English, Hindi, or Hinglish) in 1-4 concise sentences unless they asked for code or detailed steps. ")
             if (memoryContext.isNotBlank()) {
                 append("\n\n").append(memoryContext)
             }
