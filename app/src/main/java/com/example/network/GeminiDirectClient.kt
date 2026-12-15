@@ -17,6 +17,7 @@ import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -125,6 +126,11 @@ data class GeminiAudioResult(
     val modelUsed: String
 )
 
+class GeminiRateLimitException(
+    message: String,
+    val retryAfterSeconds: Long
+) : IllegalStateException(message)
+
 /**
  * Direct on-device Google Gemini API client with live listModels discovery,
  * rapid 503/429/404 model fallback across 3.x/4.x models, multimodal screen vision,
@@ -175,12 +181,7 @@ class GeminiDirectClient {
                     val methods = info.supportedGenerationMethods.orEmpty()
                     val shortName = info.name.removePrefix("models/").lowercase()
                     "generateContent" in methods &&
-                        Constants.isModernGeminiModel(shortName) &&
-                        !shortName.contains("embedding") &&
-                        !shortName.contains("imagen") &&
-                        !shortName.contains("veo") &&
-                        !shortName.contains("robotics") &&
-                        !shortName.contains("computer-use")
+                        Constants.isTextCapableGeminiModel(shortName)
                 }
                 .map { it.name.removePrefix("models/") }
                 .distinct()
@@ -210,10 +211,14 @@ class GeminiDirectClient {
             return Result.failure(IllegalArgumentException("Gemini API key is missing."))
         }
 
-        val modelsToTry = (candidateModels + Constants.FALLBACK_MODEL_PRIORITY)
+        val distinctModels = (candidateModels + Constants.FALLBACK_MODEL_PRIORITY)
             .map { it.trim() }
-            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .filter { it.isNotBlank() && Constants.isTextCapableGeminiModel(it) }
             .distinct()
+
+        // Prefer models NOT currently cooling down from HTTP 429
+        val nonCooling = distinctModels.filter { !isModelInCooldown(it) }
+        val modelsToTry = if (nonCooling.isNotEmpty()) nonCooling else distinctModels.take(1)
 
         var lastError: Throwable = IllegalStateException("No Gemini 3.x/4.x models available.")
         val systemContent = systemInstruction?.takeIf { it.isNotBlank() }?.let {
@@ -238,6 +243,7 @@ class GeminiDirectClient {
                 )
                 val code = response.code()
                 if (response.isSuccessful) {
+                    clearModelCooldown(model)
                     val replyText = response.body()
                         ?.candidates
                         ?.firstOrNull()
@@ -257,6 +263,14 @@ class GeminiDirectClient {
                     lastError = IllegalStateException("[$model HTTP $code] $errText")
                     if (code == 401 || code == 403) {
                         return Result.failure(IllegalStateException("Invalid or unauthorized Gemini API Key (HTTP $code)."))
+                    }
+                    if (code == 429) {
+                        val retrySec = parseRetryAfterSeconds(response.headers()["Retry-After"])
+                        markModelRateLimited(model, retrySec)
+                        lastError = GeminiRateLimitException(
+                            "[$model HTTP 429] Quota/rate-limited; cooldown ${retrySec}s",
+                            retrySec
+                        )
                     }
                     val reasonLabel = when (code) {
                         503 -> "overloaded (503)"
@@ -283,14 +297,15 @@ class GeminiDirectClient {
     }
 
     /**
-     * Requests natural expressive audio output from current-generation 3.x/4.x Gemini models.
-     * Styled with a soft, sweet, warm, expressive feminine companion delivery.
+     * Requests natural expressive audio output from suitable 3.x/4.x Gemini speech/audio models.
+     * Excludes image-preview models, skips models cooling down from HTTP 429, and caches HTTP 400
+     * non-audio models so quota is never wasted repeatedly hitting unsuitable endpoints.
      */
     suspend fun synthesizeNaturalAudioWithGemini(
         apiKey: String,
         candidateModels: List<String>,
         textToSpeak: String,
-        voiceName: String = "Aoede"
+        voiceName: String = Constants.DEFAULT_GEMINI_VOICE_NAME
     ): Result<GeminiAudioResult> {
         val cleanKey = apiKey.trim()
         val cleanText = textToSpeak.trim().take(520)
@@ -298,11 +313,29 @@ class GeminiDirectClient {
             return Result.failure(IllegalArgumentException("API key or text missing for Gemini audio."))
         }
 
-        val modelsToTry = (candidateModels + Constants.FALLBACK_AUDIO_MODEL_PRIORITY)
+        val modelsToTry = (Constants.FALLBACK_AUDIO_MODEL_PRIORITY + candidateModels)
             .map { it.trim() }
-            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .filter {
+                it.isNotBlank() &&
+                    Constants.isAudioCapableGeminiModel(it) &&
+                    !nonAudioSupportedModels.contains(it.lowercase())
+            }
             .distinct()
 
+        val nowMs = System.currentTimeMillis()
+        val availableModels = modelsToTry.filter { !isModelInCooldown(it, nowMs) }
+        if (availableModels.isEmpty() && modelsToTry.isNotEmpty()) {
+            val waitSec = remainingCooldownSeconds(modelsToTry, nowMs).coerceAtLeast(1L)
+            AssistantRuntimeHub.updateAudioRateLimitUntil(nowMs + waitSec * 1_000L)
+            return Result.failure(
+                GeminiRateLimitException(
+                    "Gemini audio rate-limited (HTTP 429). Retry in ~${waitSec}s.",
+                    waitSec
+                )
+            )
+        }
+
+        val effectiveVoice = voiceName.trim().ifBlank { Constants.DEFAULT_GEMINI_VOICE_NAME }
         val voiceInstruction = GeminiContent(
             role = "user",
             parts = listOf(
@@ -329,14 +362,17 @@ class GeminiDirectClient {
                 responseModalities = listOf("AUDIO"),
                 speechConfig = GeminiSpeechConfig(
                     voiceConfig = GeminiVoiceConfig(
-                        prebuiltVoiceConfig = GeminiPrebuiltVoiceConfig(voiceName = voiceName)
+                        prebuiltVoiceConfig = GeminiPrebuiltVoiceConfig(voiceName = effectiveVoice)
                     )
                 )
             )
         )
 
-        var lastError: Throwable = IllegalStateException("No 3.x/4.x Gemini model returned native audio.")
-        for (model in modelsToTry) {
+        var lastError: Throwable = IllegalStateException("No suitable 3.x/4.x Gemini model returned native audio.")
+        var sawRateLimit = false
+        var maxRetryAfterSec = 0L
+
+        for (model in availableModels) {
             try {
                 val response = api.generateContent(
                     model = model,
@@ -344,6 +380,8 @@ class GeminiDirectClient {
                     body = request
                 )
                 if (response.isSuccessful) {
+                    clearModelCooldown(model)
+                    AssistantRuntimeHub.updateAudioRateLimitUntil(0L)
                     val audioPart = response.body()
                         ?.candidates
                         ?.firstOrNull()
@@ -369,12 +407,50 @@ class GeminiDirectClient {
                     lastError = IllegalStateException("Model $model did not return audio inlineData.")
                 } else {
                     val code = response.code()
+                    val errSnippet = response.errorBody()?.string()?.take(220).orEmpty()
+                    if (code == 401 || code == 403) {
+                        return Result.failure(IllegalStateException("Gemini API key rejected (HTTP $code)."))
+                    }
+                    if (code == 429) {
+                        val retrySec = parseRetryAfterSeconds(response.headers()["Retry-After"])
+                        markModelRateLimited(model, retrySec)
+                        sawRateLimit = true
+                        if (retrySec > maxRetryAfterSec) maxRetryAfterSec = retrySec
+                        lastError = GeminiRateLimitException(
+                            "[$model HTTP 429] Audio quota limit reached; cooldown ${retrySec}s",
+                            retrySec
+                        )
+                        AssistantRuntimeHub.addLog(
+                            LogLevel.WARNING,
+                            "Audio Quota Cooldown",
+                            "$model returned HTTP 429 — cooling down ${retrySec}s and skipping to next audio model."
+                        )
+                        continue
+                    }
+                    if (code == 400 && (
+                            errSnippet.contains("modalit", ignoreCase = true) ||
+                                errSnippet.contains("audio", ignoreCase = true) ||
+                                errSnippet.contains("not supported", ignoreCase = true)
+                            )
+                    ) {
+                        nonAudioSupportedModels.add(model.lowercase())
+                    }
                     lastError = IllegalStateException("[$model audio HTTP $code]")
-                    if (code == 401 || code == 403) break
                 }
             } catch (t: Throwable) {
                 lastError = t
             }
+        }
+
+        if (sawRateLimit) {
+            val waitSec = maxRetryAfterSec.coerceAtLeast(15L)
+            AssistantRuntimeHub.updateAudioRateLimitUntil(System.currentTimeMillis() + waitSec * 1_000L)
+            return Result.failure(
+                GeminiRateLimitException(
+                    "Gemini audio rate-limited (HTTP 429). Retry in ~${waitSec}s.",
+                    waitSec
+                )
+            )
         }
         return Result.failure(lastError)
     }
@@ -611,6 +687,60 @@ class GeminiDirectClient {
     }
 
     companion object {
+        private val rateLimitedUntilMs = ConcurrentHashMap<String, Long>()
+        private val nonAudioSupportedModels = ConcurrentHashMap.newKeySet<String>()
+
+        fun parseRetryAfterSeconds(headerValue: String?): Long {
+            val parsed = headerValue?.trim()?.toLongOrNull()
+            return parsed?.coerceIn(15L, 120L) ?: 45L
+        }
+
+        fun markModelRateLimited(
+            model: String,
+            retryAfterSeconds: Long = 45L,
+            nowMs: Long = System.currentTimeMillis()
+        ) {
+            val key = model.trim().lowercase()
+            if (key.isBlank()) return
+            val clampedSec = retryAfterSeconds.coerceIn(5L, 180L)
+            rateLimitedUntilMs[key] = nowMs + clampedSec * 1_000L
+        }
+
+        fun clearModelCooldown(model: String) {
+            rateLimitedUntilMs.remove(model.trim().lowercase())
+        }
+
+        fun isModelInCooldown(
+            model: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            val key = model.trim().lowercase()
+            val until = rateLimitedUntilMs[key] ?: return false
+            if (nowMs >= until) {
+                rateLimitedUntilMs.remove(key, until)
+                return false
+            }
+            return true
+        }
+
+        fun remainingCooldownSeconds(
+            models: List<String>,
+            nowMs: Long = System.currentTimeMillis()
+        ): Long {
+            val minRemainingMs = models
+                .mapNotNull { m ->
+                    val until = rateLimitedUntilMs[m.trim().lowercase()] ?: return@mapNotNull null
+                    (until - nowMs).takeIf { it > 0L }
+                }
+                .minOrNull() ?: return 0L
+            return ((minRemainingMs + 999L) / 1_000L).coerceAtLeast(1L)
+        }
+
+        fun clearCooldownsForTesting() {
+            rateLimitedUntilMs.clear()
+            nonAudioSupportedModels.clear()
+        }
+
         fun rankDiscoveredModels(models: List<String>): List<String> {
             fun score(name: String): Int {
                 val lower = name.lowercase()
@@ -631,7 +761,7 @@ class GeminiDirectClient {
                 return s
             }
             return models
-                .filter { Constants.isModernGeminiModel(it) }
+                .filter { Constants.isTextCapableGeminiModel(it) }
                 .sortedByDescending { score(it) }
         }
     }

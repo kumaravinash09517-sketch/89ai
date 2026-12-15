@@ -164,4 +164,31 @@ class ExampleRobolectricTest {
             }
         )
     }
+
+    @Test
+    fun `secure config filters image-preview models and persists Gemini voice preset and dedicated TTS package selection`() {
+        val repo = SecureConfigRepository.getInstance(context)
+        val saved = repo.saveDiscoveredModels(
+            models = listOf(
+                "gemini-3-pro-image-preview",
+                "gemini-3.1-flash-tts-preview",
+                "gemini-3.6-flash"
+            ),
+            activeModel = "gemini-3-pro-image-preview"
+        )
+        assertFalse(saved.discoveredModels.contains("gemini-3-pro-image-preview"))
+        assertFalse(saved.orderedCandidateModels().contains("gemini-3-pro-image-preview"))
+        assertFalse(saved.orderedAudioCandidateModels().contains("gemini-3-pro-image-preview"))
+        assertTrue(saved.orderedAudioCandidateModels().contains("gemini-3.1-flash-tts-preview"))
+
+        repo.setGeminiVoiceName("Leda")
+        repo.setSelectedTtsEnginePackage("com.google.android.tts")
+        repo.setSelectedTtsVoiceName("en-in-x-end-local")
+        repo.refreshFromPrefs()
+
+        assertEquals("Leda", repo.currentConfig.geminiVoiceName)
+        assertEquals("com.google.android.tts", repo.currentConfig.selectedTtsEnginePackage)
+        assertEquals("en-in-x-end-local", repo.currentConfig.selectedTtsVoiceName)
+        assertFalse(repo.currentConfig.manualTtsEnabled)
+    }
 }

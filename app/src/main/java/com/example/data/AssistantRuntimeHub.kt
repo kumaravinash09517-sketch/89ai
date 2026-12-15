@@ -53,6 +53,9 @@ data class ServiceRuntimeStatus(
     val manualTtsEnabled: Boolean = false,
     val voiceEngineDetail: String = "Gemini Natural Voice Active • Warm Companion (TTS OFF)",
     val deviceVoicePackReady: Boolean = false,
+    val availableTtsEngines: List<VoiceEngineOption> = emptyList(),
+    val availableVoicePackages: List<VoicePackageOption> = emptyList(),
+    val geminiAudioRateLimitUntilMs: Long = 0L,
     val liveScreenMonitorActive: Boolean = false,
     val lastScreenRefreshMs: Long = 0L,
     val verifiedClicksCount: Int = 0,
@@ -270,6 +273,20 @@ object AssistantRuntimeHub {
             voiceEngineDetail = detail,
             deviceVoicePackReady = devicePackReady
         )
+    }
+
+    fun updateAvailableVoiceCatalog(
+        engines: List<VoiceEngineOption>,
+        packages: List<VoicePackageOption>
+    ) {
+        _serviceStatus.value = _serviceStatus.value.copy(
+            availableTtsEngines = engines,
+            availableVoicePackages = packages
+        )
+    }
+
+    fun updateAudioRateLimitUntil(untilMs: Long) {
+        _serviceStatus.value = _serviceStatus.value.copy(geminiAudioRateLimitUntilMs = untilMs)
     }
 
     fun setLastGeneratedFilePath(path: String) {

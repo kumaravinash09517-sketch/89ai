@@ -287,6 +287,12 @@ fun Assistant89App(viewModel: AssistantViewModel) {
                     onRequestPostNotifications = onRequestPostNotifications,
                     onOpenBatterySettings = { ServiceStatusHelper.openBatteryOptimizationSettings(context) },
                     onOpenTtsSettings = { ServiceStatusHelper.openTtsSettings(context) },
+                    onInstallTtsVoiceData = {
+                        ServiceStatusHelper.openInstallTtsVoiceData(
+                            context,
+                            uiState.savedConfig.selectedTtsEnginePackage
+                        )
+                    },
                     onOpenVoiceSetup = { currentTab = AssistantTab.SETUP },
                     onOpenAppDetailsSettings = { ServiceStatusHelper.openAppDetailsSettings(context) },
                     modifier = Modifier.weight(1f)
@@ -311,6 +317,7 @@ private fun TabContentContainer(
     onRequestPostNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenTtsSettings: () -> Unit,
+    onInstallTtsVoiceData: () -> Unit,
     onOpenVoiceSetup: () -> Unit,
     onOpenAppDetailsSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -411,7 +418,13 @@ private fun TabContentContainer(
                     PermissionsSetupSection(
                         status = uiState.serviceStatus,
                         manualTtsEnabled = uiState.savedConfig.manualTtsEnabled,
+                        geminiVoiceName = uiState.savedConfig.geminiVoiceName,
+                        selectedTtsEnginePackage = uiState.savedConfig.selectedTtsEnginePackage,
+                        selectedTtsVoiceName = uiState.savedConfig.selectedTtsVoiceName,
                         onToggleManualTts = viewModel::setManualTtsEnabled,
+                        onSelectGeminiVoice = viewModel::selectGeminiVoice,
+                        onSelectTtsEngine = viewModel::selectTtsEngine,
+                        onSelectTtsVoicePackage = viewModel::selectTtsVoicePackage,
                         onRetryGeminiVoice = viewModel::retryOrTestGeminiVoice,
                         onOpenOverlaySettings = onOpenOverlaySettings,
                         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
@@ -424,6 +437,7 @@ private fun TabContentContainer(
                         onRequestNotificationPermission = onRequestPostNotifications,
                         onOpenBatterySettings = onOpenBatterySettings,
                         onOpenTtsSettings = onOpenTtsSettings,
+                        onInstallTtsVoiceData = onInstallTtsVoiceData,
                         onOpenAppDetailsSettings = onOpenAppDetailsSettings
                     )
                 }

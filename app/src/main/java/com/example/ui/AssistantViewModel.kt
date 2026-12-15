@@ -337,6 +337,34 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         VoiceReplySpeaker.getInstance(getApplication()).retryOrTestWarmVoice()
     }
 
+    fun selectGeminiVoice(voiceName: String) {
+        val updated = configRepository.setGeminiVoiceName(voiceName)
+        VoiceReplySpeaker.getInstance(getApplication()).refreshStatus()
+        AssistantRuntimeHub.addLog(
+            LogLevel.INFO,
+            "Gemini Voice Preset",
+            "Selected warm voice: ${updated.geminiVoiceName}."
+        )
+        _feedbackMessage.value = "Gemini voice set to ${updated.geminiVoiceName}"
+    }
+
+    fun selectTtsEngine(packageName: String) {
+        val updated = configRepository.setSelectedTtsEnginePackage(packageName)
+        configRepository.setSelectedTtsVoiceName("")
+        VoiceReplySpeaker.getInstance(getApplication()).refreshStatus()
+        val label = updated.selectedTtsEnginePackage.ifBlank { "System Default Engine" }
+        AssistantRuntimeHub.addLog(LogLevel.INFO, "TTS Engine Selected", label)
+        _feedbackMessage.value = "TTS engine: $label"
+    }
+
+    fun selectTtsVoicePackage(voiceName: String) {
+        val updated = configRepository.setSelectedTtsVoiceName(voiceName)
+        VoiceReplySpeaker.getInstance(getApplication()).refreshStatus()
+        val label = updated.selectedTtsVoiceName.ifBlank { "Auto Best Female/Natural" }
+        AssistantRuntimeHub.addLog(LogLevel.INFO, "Voice Package Selected", label)
+        _feedbackMessage.value = "Voice package updated"
+    }
+
     fun setActionPacingDelay(ms: Long) {
         val updated = configRepository.setActionPacingDelayMs(ms)
         AssistantRuntimeHub.addLog(

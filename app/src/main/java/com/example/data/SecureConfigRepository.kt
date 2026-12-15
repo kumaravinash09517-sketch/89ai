@@ -27,6 +27,9 @@ data class AssistantConfig(
     val voiceTtsEnabled: Boolean = true,
     val manualTtsEnabled: Boolean = false,
     val voiceOutputMode: VoiceOutputMode = VoiceOutputMode.GEMINI_AUDIO_PRIORITY,
+    val geminiVoiceName: String = Constants.DEFAULT_GEMINI_VOICE_NAME,
+    val selectedTtsEnginePackage: String = "",
+    val selectedTtsVoiceName: String = "",
     val actionPacingDelayMs: Long = Constants.DEFAULT_ACTION_PACING_MS,
     val wakePhraseGuardEnabled: Boolean = false,
     val customAvatarUri: String = "",
@@ -37,11 +40,11 @@ data class AssistantConfig(
 
     fun orderedCandidateModels(): List<String> {
         val combined = LinkedHashSet<String>()
-        if (activeModel.isNotBlank() && Constants.isModernGeminiModel(activeModel)) {
+        if (activeModel.isNotBlank() && Constants.isTextCapableGeminiModel(activeModel)) {
             combined.add(activeModel)
         }
         discoveredModels
-            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .filter { it.isNotBlank() && Constants.isTextCapableGeminiModel(it) }
             .forEach { combined.add(it) }
         Constants.FALLBACK_MODEL_PRIORITY.forEach { combined.add(it) }
         return combined.toList()
@@ -50,14 +53,20 @@ data class AssistantConfig(
     fun orderedAudioCandidateModels(): List<String> {
         val combined = LinkedHashSet<String>()
         discoveredModels
-            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) && (it.contains("tts", true) || it.contains("audio", true)) }
+            .filter {
+                it.isNotBlank() &&
+                    Constants.isAudioCapableGeminiModel(it) &&
+                    (it.contains("tts", true) || it.contains("audio", true))
+            }
             .forEach { combined.add(it) }
-        Constants.FALLBACK_AUDIO_MODEL_PRIORITY.forEach { combined.add(it) }
-        if (activeModel.isNotBlank() && Constants.isModernGeminiModel(activeModel)) {
+        Constants.FALLBACK_AUDIO_MODEL_PRIORITY
+            .filter { Constants.isAudioCapableGeminiModel(it) }
+            .forEach { combined.add(it) }
+        if (activeModel.isNotBlank() && Constants.isAudioCapableGeminiModel(activeModel)) {
             combined.add(activeModel)
         }
         discoveredModels
-            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .filter { it.isNotBlank() && Constants.isAudioCapableGeminiModel(it) }
             .forEach { combined.add(it) }
         return combined.toList()
     }
@@ -91,10 +100,10 @@ class SecureConfigRepository private constructor(context: Context) {
     fun saveDiscoveredModels(models: List<String>, activeModel: String? = null): AssistantConfig {
         val cleanList = models
             .map { it.trim() }
-            .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            .filter { it.isNotBlank() && Constants.isTextCapableGeminiModel(it) }
             .distinct()
         val resolvedActive = activeModel
-            ?.takeIf { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+            ?.takeIf { it.isNotBlank() && Constants.isTextCapableGeminiModel(it) }
             ?: cleanList.firstOrNull()
             ?: Constants.DEFAULT_MODEL
 
@@ -109,7 +118,7 @@ class SecureConfigRepository private constructor(context: Context) {
     }
 
     fun saveActiveModel(model: String): AssistantConfig {
-        val clean = model.trim().takeIf { Constants.isModernGeminiModel(it) } ?: Constants.DEFAULT_MODEL
+        val clean = model.trim().takeIf { Constants.isTextCapableGeminiModel(it) } ?: Constants.DEFAULT_MODEL
         prefs.edit().putString(Constants.KEY_ACTIVE_MODEL, clean).apply()
         val updated = loadConfigInternal()
         _configFlow.value = updated
@@ -166,6 +175,36 @@ class SecureConfigRepository private constructor(context: Context) {
         return updated
     }
 
+    fun setGeminiVoiceName(voiceName: String): AssistantConfig {
+        val clean = voiceName.trim().ifBlank { Constants.DEFAULT_GEMINI_VOICE_NAME }
+        prefs.edit().putString(Constants.KEY_GEMINI_VOICE_NAME, clean).apply()
+        val updated = _configFlow.value.copy(geminiVoiceName = clean)
+        _configFlow.value = updated
+        return updated
+    }
+
+    fun setSelectedTtsEnginePackage(packageName: String): AssistantConfig {
+        val clean = packageName.trim()
+        prefs.edit()
+            .putString(Constants.KEY_SELECTED_TTS_ENGINE, clean)
+            .putString(Constants.KEY_SELECTED_TTS_VOICE, "")
+            .apply()
+        val updated = _configFlow.value.copy(
+            selectedTtsEnginePackage = clean,
+            selectedTtsVoiceName = ""
+        )
+        _configFlow.value = updated
+        return updated
+    }
+
+    fun setSelectedTtsVoiceName(voiceName: String): AssistantConfig {
+        val clean = voiceName.trim()
+        prefs.edit().putString(Constants.KEY_SELECTED_TTS_VOICE, clean).apply()
+        val updated = _configFlow.value.copy(selectedTtsVoiceName = clean)
+        _configFlow.value = updated
+        return updated
+    }
+
     fun setActionPacingDelayMs(delayMs: Long): AssistantConfig {
         val clamped = delayMs.coerceIn(250L, 2_500L)
         prefs.edit().putLong(Constants.KEY_ACTION_PACING_MS, clamped).apply()
@@ -202,7 +241,7 @@ class SecureConfigRepository private constructor(context: Context) {
         val rawActiveModel = prefs.getString(Constants.KEY_ACTIVE_MODEL, Constants.DEFAULT_MODEL)
             .orEmpty()
             .trim()
-        val activeModel = if (Constants.isModernGeminiModel(rawActiveModel)) {
+        val activeModel = if (Constants.isTextCapableGeminiModel(rawActiveModel)) {
             rawActiveModel
         } else {
             Constants.DEFAULT_MODEL
@@ -213,7 +252,7 @@ class SecureConfigRepository private constructor(context: Context) {
         } else {
             discoveredRaw.split(",")
                 .map { it.trim() }
-                .filter { it.isNotBlank() && Constants.isModernGeminiModel(it) }
+                .filter { it.isNotBlank() && Constants.isTextCapableGeminiModel(it) }
         }
         val enabled = prefs.getBoolean(Constants.KEY_AUTO_REPLY_ENABLED, false)
         val targetContact =
@@ -236,6 +275,12 @@ class SecureConfigRepository private constructor(context: Context) {
         } else {
             parsedVoiceMode
         }
+        val geminiVoiceName = prefs.getString(Constants.KEY_GEMINI_VOICE_NAME, Constants.DEFAULT_GEMINI_VOICE_NAME)
+            .orEmpty()
+            .trim()
+            .ifBlank { Constants.DEFAULT_GEMINI_VOICE_NAME }
+        val selectedEngine = prefs.getString(Constants.KEY_SELECTED_TTS_ENGINE, "").orEmpty().trim()
+        val selectedVoice = prefs.getString(Constants.KEY_SELECTED_TTS_VOICE, "").orEmpty().trim()
         val pacingMs = prefs.getLong(Constants.KEY_ACTION_PACING_MS, Constants.DEFAULT_ACTION_PACING_MS)
             .coerceIn(250L, 2_500L)
         val wakeGuard = prefs.getBoolean(Constants.KEY_WAKE_PHRASE_GUARD, false)
@@ -253,6 +298,9 @@ class SecureConfigRepository private constructor(context: Context) {
             voiceTtsEnabled = voiceTts,
             manualTtsEnabled = manualTts,
             voiceOutputMode = voiceOutputMode,
+            geminiVoiceName = geminiVoiceName,
+            selectedTtsEnginePackage = selectedEngine,
+            selectedTtsVoiceName = selectedVoice,
             actionPacingDelayMs = pacingMs,
             wakePhraseGuardEnabled = wakeGuard,
             customAvatarUri = customAvatar,

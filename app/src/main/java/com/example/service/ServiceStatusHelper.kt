@@ -147,4 +147,20 @@ object ServiceStatusHelper {
             openAccessibilitySettings(context)
         }
     }
+
+    fun openInstallTtsVoiceData(context: Context, enginePackage: String = "") {
+        val cleanPkg = enginePackage.trim()
+        val targeted = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+            if (cleanPkg.isNotBlank()) setPackage(cleanPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(targeted) }.onFailure {
+            val generic = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(generic) }.onFailure {
+                openTtsSettings(context)
+            }
+        }
+    }
 }

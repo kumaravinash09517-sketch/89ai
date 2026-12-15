@@ -15,6 +15,9 @@ object Constants {
     const val KEY_VOICE_TTS_ENABLED = "pref_voice_tts_enabled"
     const val KEY_VOICE_OUTPUT_MODE = "pref_voice_output_mode"
     const val KEY_MANUAL_TTS_ENABLED = "pref_manual_tts_enabled"
+    const val KEY_GEMINI_VOICE_NAME = "pref_gemini_voice_name"
+    const val KEY_SELECTED_TTS_ENGINE = "pref_selected_tts_engine"
+    const val KEY_SELECTED_TTS_VOICE = "pref_selected_tts_voice"
     const val KEY_ACTION_PACING_MS = "pref_action_pacing_ms"
     const val KEY_WAKE_PHRASE_GUARD = "pref_wake_phrase_guard"
     const val KEY_CUSTOM_AVATAR_URI = "pref_custom_avatar_uri"
@@ -24,6 +27,7 @@ object Constants {
     const val DEFAULT_EMPTY_VALUE = ""
     const val DEFAULT_MODEL = "gemini-3.6-flash"
     const val DEFAULT_VOICE_OUTPUT_MODE = "GEMINI_AUDIO_PRIORITY"
+    const val DEFAULT_GEMINI_VOICE_NAME = "Aoede"
     const val DEFAULT_ACTION_PACING_MS = 850L
     const val DEFAULT_SYSTEM_PROMPT =
         "You are Assistant 89 by Spontic, a soft, warm, caring AI companion. Reply gently, naturally, and concisely in the user's language (Hindi, Hinglish, or English) with friendly human warmth—never stiff or mechanical."
@@ -40,12 +44,19 @@ object Constants {
         "gemini-4-hydrogen"
     )
 
-    // Current-generation 3.x / 4.x models checked for native Gemini natural audio output
+    // Current-generation 3.x / 4.x models suitable for Gemini natural audio/speech output
     val FALLBACK_AUDIO_MODEL_PRIORITY: List<String> = listOf(
         "gemini-3.1-flash-tts-preview",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
         "gemini-4-hydrogen"
+    )
+
+    val GEMINI_VOICE_PRESETS: List<Pair<String, String>> = listOf(
+        "Aoede" to "Aoede • Soft & Warm",
+        "Leda" to "Leda • Sweet & Caring",
+        "Kore" to "Kore • Gentle & Clear",
+        "Zephyr" to "Zephyr • Bright & Friendly"
     )
 
     fun isModernGeminiModel(modelName: String): Boolean {
@@ -54,6 +65,25 @@ object Constants {
         val versionMatch = Regex("""^gemini-(\d+)(?:\.(\d+))?""").find(normalized) ?: return false
         val major = versionMatch.groupValues[1].toIntOrNull() ?: return false
         return major >= 3
+    }
+
+    fun isTextCapableGeminiModel(modelName: String): Boolean {
+        if (!isModernGeminiModel(modelName)) return false
+        val lower = modelName.removePrefix("models/").trim().lowercase()
+        return !lower.contains("image") &&
+            !lower.contains("imagen") &&
+            !lower.contains("veo") &&
+            !lower.contains("embedding") &&
+            !lower.contains("robotics") &&
+            !lower.contains("computer-use") &&
+            !lower.contains("banana") &&
+            !lower.contains("deep-research")
+    }
+
+    fun isAudioCapableGeminiModel(modelName: String): Boolean {
+        if (!isTextCapableGeminiModel(modelName)) return false
+        val lower = modelName.removePrefix("models/").trim().lowercase()
+        return !lower.contains("aqa") && !lower.contains("bisect")
     }
 
     // Supported App Packages

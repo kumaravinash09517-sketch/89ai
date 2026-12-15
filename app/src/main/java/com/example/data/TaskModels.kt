@@ -29,6 +29,20 @@ enum class VoiceOutputMode {
     GEMINI_AUDIO_PRIORITY
 }
 
+data class VoiceEngineOption(
+    val packageName: String,
+    val label: String
+)
+
+data class VoicePackageOption(
+    val name: String,
+    val displayLabel: String,
+    val localeTag: String,
+    val qualityLabel: String,
+    val isNaturalOrFemale: Boolean,
+    val requiresNetwork: Boolean
+)
+
 enum class StepActionType {
     OPEN_APP,
     WAIT_FOR_APP,

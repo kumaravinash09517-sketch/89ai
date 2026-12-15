@@ -281,4 +281,39 @@ class ExampleUnitTest {
             )
         )
     }
+
+    @Test
+    fun `image-preview models are excluded from text and audio selection and 429 cooldown skips cooling models`() {
+        GeminiDirectClient.clearCooldownsForTesting()
+
+        assertFalse(com.example.config.Constants.isTextCapableGeminiModel("gemini-3-pro-image-preview"))
+        assertFalse(com.example.config.Constants.isAudioCapableGeminiModel("gemini-3-pro-image-preview"))
+        assertFalse(com.example.config.Constants.isAudioCapableGeminiModel("gemini-3.1-flash-image-preview"))
+        assertTrue(com.example.config.Constants.isTextCapableGeminiModel("gemini-3.6-flash"))
+        assertTrue(com.example.config.Constants.isAudioCapableGeminiModel("gemini-3.1-flash-tts-preview"))
+        assertTrue(com.example.config.Constants.isAudioCapableGeminiModel("gemini-4-hydrogen"))
+
+        val ranked = GeminiDirectClient.rankDiscoveredModels(
+            listOf(
+                "gemini-3-pro-image-preview",
+                "gemini-3.1-flash-image-preview",
+                "gemini-3.6-flash",
+                "gemini-3.1-flash-tts-preview"
+            )
+        )
+        assertFalse(ranked.contains("gemini-3-pro-image-preview"))
+        assertFalse(ranked.contains("gemini-3.1-flash-image-preview"))
+        assertEquals("gemini-3.6-flash", ranked.first())
+
+        val now = 1_000_000L
+        assertFalse(GeminiDirectClient.isModelInCooldown("gemini-3.6-flash", now))
+        GeminiDirectClient.markModelRateLimited("gemini-3.6-flash", retryAfterSeconds = 45L, nowMs = now)
+        assertTrue(GeminiDirectClient.isModelInCooldown("gemini-3.6-flash", now + 10_000L))
+        assertEquals(
+            35L,
+            GeminiDirectClient.remainingCooldownSeconds(listOf("gemini-3.6-flash"), now + 10_000L)
+        )
+        assertFalse(GeminiDirectClient.isModelInCooldown("gemini-3.6-flash", now + 46_000L))
+        GeminiDirectClient.clearCooldownsForTesting()
+    }
 }
